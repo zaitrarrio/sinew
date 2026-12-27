@@ -1,0 +1,24 @@
+[package]
+name = "sinew-stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sinew-core.workspace = true
+sinew-render.workspace = true
+anyhow.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+serde = { workspace = true }
+serde_json.workspace = true
+subtle = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+wgpu.workspace = true
+
+[lints]
+workspace = true

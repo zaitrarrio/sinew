@@ -1,0 +1,143 @@
+version: "3"
+
+dotenv: [".env"]
+
+vars:
+  MHR_DIR: "{{.ROOT_DIR}}/.cache/mhr"
+  BINDGEN: "0.2.131"
+  SCENE: '{{.SCENE | default "scenes/hello.json"}}'
+
+tasks:
+  default:
+    cmds: [task --list]
+
+  setup:
+    desc: First-time setup - tools, dependencies and .env
+    cmds:
+      - test -f .env || cp .env.example .env
+      - rustup target add wasm32-unknown-unknown
+      - wasm-bindgen --version 2>/dev/null | grep -qx "wasm-bindgen {{.BINDGEN}}" || cargo install wasm-bindgen-cli --version {{.BINDGEN}} --locked
+      - task: install
+
+  install:
+    desc: Install dependencies
+    cmds:
+      - cargo fetch --locked
+      - pnpm --dir web install --frozen-lockfile
+
+  asset:
+    desc: Rebuild assets/head.sinew and the parity fixture from Meta's MHR release (needs Python 3.12+)
+    cmds:
+      - python3 -m venv .cache/venv
+      - .cache/venv/bin/pip install -q "mhr>=1.2" numpy torch
+      - mkdir -p {{.MHR_DIR}}
+      - test -f {{.MHR_DIR}}/assets/lod1.npz || .cache/venv/bin/mhr-download-assets --lod 1 --dest {{.MHR_DIR}}
+      - .cache/venv/bin/python tools/convert.py {{.MHR_DIR}}/assets assets/head.sinew --fixture crates/core/tests/fixtures/mhr_reference.sinew
+
+  typecheck:
+    desc: Check formatting, lints and types
+    deps: [wasm]
+    cmds:
+      - cargo fmt --check
+      - cargo clippy --workspace --all-targets --locked -- -D warnings
+      - cargo clippy -p sinew-web --target wasm32-unknown-unknown --locked -- -D warnings
+      - pnpm --dir web typecheck
+
+  test:
+    desc: Run unit and acceptance tests (T1 to T9)
+    deps: [wasm, native]
+    cmds:
+      - cargo test --workspace --locked
+      - pnpm --dir web test
+      - node e2e/fingerprint.mjs
+      - python3 tools/test_finish.py
+
+  test:e2e:
+    desc: Drive both live modes in Chrome (T10, T11). Needs Python with playwright, numpy and opencv
+    deps: [build]
+    cmds: [python3 e2e/live.py]
+
+  native:
+    desc: Build the command-line tool and the server
+    cmds: [cargo build --release --locked -p sinew-cli -p sinew-stream]
+
+  wasm:
+    desc: Build the browser module
+    cmds:
+      - cargo build --release --locked -p sinew-web --target wasm32-unknown-unknown
+      - wasm-bindgen --target web --out-dir web/src/pkg target/wasm32-unknown-unknown/release/sinew_web.wasm
+      - mkdir -p web/public/data
+      - cp assets/head.sinew scenes/hello.json web/public/data/
+
+  build:
+    desc: Build everything for release
+    deps: [native, wasm]
+    cmds:
+      - pnpm --dir web build
+
+  dev:
+    desc: Run the streaming server and the web client with hot reload
+    deps: [native, wasm]
+    cmds:
+      - task: dev:all
+
+  dev:all:
+    internal: true
+    deps: [dev:server, dev:web]
+
+  dev:server:
+    internal: true
+    cmds: [target/release/sinew-stream]
+
+  dev:web:
+    internal: true
+    dir: web
+    cmds: [pnpm dev]
+
+  render:
+    desc: Render a scene - task render SCENE=scenes/hello.json
+    deps: [native]
+    cmds:
+      - target/release/sinew render {{.SCENE}} -o out/{{base .SCENE | trimSuffix ".json"}}.mp4 {{.CLI_ARGS}}
+
+  proxies:
+    desc: Render depth, normal and ID videos to guide a video model
+    deps: [native]
+    cmds:
+      - for: [depth, normal, id]
+        cmd: target/release/sinew render {{.SCENE}} -o out/{{base .SCENE | trimSuffix ".json"}}-{{.ITEM}}.mp4 --pass {{.ITEM}} {{.CLI_ARGS}}
+
+  finish:
+    desc: Finish a scene as live action on a RunPod GPU (asks before renting) - task finish PROMPT="..."
+    deps: [native]
+    interactive: true
+    env:
+      PROMPT: "{{.PROMPT}}"
+    cmds:
+      - python3 tools/finish.py {{.SCENE}} --pod --prompt "$PROMPT" {{.CLI_ARGS}}
+
+  bench:
+    desc: Time the live profile's CPU work
+    deps: [native]
+    cmds:
+      - target/release/sinew bench {{.SCENE}}
+
+  up:
+    desc: Build and start the containerised server on http://localhost:8080 (add GPU=1 for NVIDIA)
+    preconditions:
+      - sh: test -f .env
+        msg: Run `task setup` first.
+    cmds:
+      - docker compose -f compose.yml {{if .GPU}}-f compose.gpu.yml{{end}} up --build -d --wait
+
+  down:
+    desc: Stop the containers
+    cmds: [docker compose down --remove-orphans]
+
+  logs:
+    desc: Follow the server log
+    cmds: [docker compose logs -f]
+
+  clean:
+    desc: Remove build output
+    cmds: [cargo clean, rm -rf out web/dist web/src/pkg web/public/data]

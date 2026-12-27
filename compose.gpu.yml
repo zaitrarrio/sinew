@@ -1,0 +1,13 @@
+services:
+  stream:
+    environment:
+      SINEW_ENCODER: h264_nvenc
+      # Vulkan needs `graphics`; NVENC needs `video`.
+      NVIDIA_DRIVER_CAPABILITIES: graphics,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, graphics, video]

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Sinew</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <section class="stage" aria-label="Avatar">
+        <div id="frame"></div>
+        <p id="status" role="status"></p>
+        <p id="stats"></p>
+      </section>
+      <aside aria-label="Controls">
+        <h1>Sinew</h1>
+        <fieldset class="switch">
+          <legend>Render on</legend>
+          <label><input type="radio" name="where" value="browser" checked /><span>This device</span></label>
+          <label><input type="radio" name="where" value="server" /><span>Server GPU</span></label>
+        </fieldset>
+        <form id="access" hidden>
+          <label for="token">Access token</label>
+          <div class="row"><input id="token" type="password" autocomplete="off" /><button>Connect</button></div>
+        </form>
+        <h2>Expressions</h2>
+        <div id="presets" class="chips"></div>
+        <h2>Head and eyes</h2>
+        <div id="motion"></div>
+        <label class="check"><input id="idle" type="checkbox" checked /> Blink and sway when idle</label>
+        <h2>Muscles</h2>
+        <div id="muscles"></div>
+      </aside>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Finish a Sinew scene with fastvideo-rs: H3 reference-to-video on a RunPod GPU.
+
+Sinew renders the performance as a short clip. H3 re-creates it as live action, using the
+clip as "Video 1" and, if given, a photograph as "Image 1" for the person's look.
+
+    finish.py scenes/hello.json --prompt "..." --pod                      # rent a GPU, finish, delete it
+    finish.py scenes/hello.json --prompt "..." --base https://HOST        # use a running fv-serve (key: FV_KEY)
+    finish.py scenes/hello.json --prepare-only                            # only render the motion clip
+
+--pod needs RUNPOD_API_KEY and FV_REPO, a checkout of zaitrarrio/fastvideo-rs, whose launcher
+enforces the price cap, the balance floor and a time limit. Standard library only.
+"""
+import argparse, json, math, mimetypes, os, pathlib, subprocess, sys, time, urllib.error, urllib.request
+
+FPS = 24  # H3's only frame rate
+MOTION = (832, 480)  # fastvideo-rs sizes reference video per frame, so keep the reference small
+APPS = {"turbo": "minimax/h3-turbo", "max": "minimax/h3-max"}
+GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+MAX_USD_PER_HOUR = 2.60
+VOLUME = "bz0ofkfx45"  # fv-weights-h3-ltx-500, EU-RO-1: holds h3-base and h3-ref2va
+DIRECTION = (
+    "Live-action footage of a real person that re-creates the performance in Video 1. Video 1 is a 3D "
+    "animatic: follow its framing, camera move, head turns, gaze, blinks, facial expressions and their "
+    "exact timing, but none of its rendered look. ")
+LOOK = "The person is the one in Image 1, with the same face, hair and skin. "
+
+
+class Failure(Exception):
+    pass
+
+
+def call(method, url, key=None, body=None, content_type="application/json", raw=False, timeout=120):
+    headers = {"User-Agent": "sinew-finish/1"}
+    if key:
+        headers["Authorization"] = f"Key {key}"
+    data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
+    if data is not None:
+        headers["Content-Type"] = content_type
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            out = r.read()
+    except urllib.error.HTTPError as e:
+        raise Failure(f"{method} {url.split('?')[0]} answered {e.code}: {e.read()[:500].decode(errors='replace')}") from e
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise Failure(f"{method} {url.split('?')[0]} failed: {e}") from e
+    return out if raw else json.loads(out or b"{}")
+
+
+def patient(what, seconds, attempt, pause):
+    """Repeat `attempt` until it returns something, forgiving short network failures."""
+    end, misses = time.monotonic() + seconds, 0
+    while time.monotonic() < end:
+        try:
+            result = attempt()
+            if result is not None:
+                return result
+            misses = 0
+        except Failure:
+            misses += 1
+            if misses > 5:
+                raise
+        time.sleep(pause)
+    raise Failure(f"{what} did not finish within {seconds} s")
+
+
+class Server:
+    def __init__(self, base, key):
+        self.base, self.key = base.rstrip("/"), key
+
+    def upload(self, path):
+        kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        slot = call("POST", f"{self.base}/storage/upload/initiate?storage_type=fal-cdn-v3", self.key,
+                    {"content_type": kind, "file_name": path.name})
+        call("PUT", slot["upload_url"], body=path.read_bytes(), content_type=kind, raw=True, timeout=300)
+        return slot["file_url"]
+
+    def generate(self, app, request, limit):
+        job = call("POST", f"{self.base}/{app}/reference-to-video", self.key, request)["request_id"]
+        print(f"job {job} submitted", flush=True)
+
+        def done():
+            status = call("GET", f"{self.base}/{app}/requests/{job}/status", self.key)["status"]
+            return True if status == "COMPLETED" else None
+
+        patient(f"job {job}", limit, done, 3)
+        result = call("GET", f"{self.base}/{app}/requests/{job}", self.key)
+        return result, call("GET", result["video"]["url"], raw=True, timeout=300)
+
+
+class Pod:
+    """A rented GPU that is deleted when the block ends, whatever happens."""
+
+    def __init__(self, repo, minutes):
+        self.script = pathlib.Path(repo) / "scripts/serve/runpod-pod.sh"
+        if not self.script.is_file():
+            raise Failure(f"FV_REPO does not point at fastvideo-rs: {self.script} is missing")
+        if not os.environ.get("RUNPOD_API_KEY"):
+            raise Failure("RUNPOD_API_KEY is not set")
+        self.env = dict(os.environ, FV_SERVE_CONFIG="runpod-h3-ref2v.toml", RUNPOD_GPU_TYPES=GPU,
+                        RUNPOD_GPU_MAX_DPH=str(MAX_USD_PER_HOUR), RUNPOD_VOLUME_ID=VOLUME,
+                        FV_POD_CAP_S=str(minutes * 60), FV_POD_NAME_PREFIX="sinew-finish")
+        self.id = None
+
+    def __enter__(self):
+        run = subprocess.run(["bash", self.script, "up"], env=self.env, stdout=subprocess.PIPE, text=True)
+        words = run.stdout.split()
+        if len(words) >= 2:
+            self.id = words[-2]
+        if run.returncode or not self.id:
+            self.__exit__()
+            raise Failure("no pod was created; the launcher's message above says why")
+        server = Server(f"https://{self.id}-8000.proxy.runpod.net", words[-1])
+        print(f"pod {self.id} created, loading weights", flush=True)
+
+        def ready():
+            try:
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"{server.base}/ping", headers={"User-Agent": "sinew-finish/1"}), timeout=15) as r:
+                    return True if r.status == 200 else None
+            except (urllib.error.URLError, TimeoutError):
+                return None  # the proxy answers 404 and 502 until the server is up
+
+        try:
+            patient("loading the model", 1200, ready, 5)
+        except BaseException:
+            self.__exit__()
+            raise
+        return server
+
+    def __exit__(self, *_):
+        if not self.id:
+            return
+        for wait in (0, 5, 20):
+            time.sleep(wait)
+            if subprocess.run(["bash", self.script, "down", self.id], env=self.env).returncode == 0:
+                self.id = None
+                return
+        print(f"WARNING: pod {self.id} could not be deleted. Delete it in the RunPod console now.", file=sys.stderr)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("scene", type=pathlib.Path)
+    p.add_argument("--prompt", default="", help="the look: person, wardrobe, light, lens, place")
+    p.add_argument("--look", type=pathlib.Path, help="photograph of the person, sent as Image 1")
+    p.add_argument("--start", type=float, default=0, help="seconds into the scene")
+    p.add_argument("--seconds", type=int, default=5, help="5 to 15")
+    p.add_argument("--resolution", choices=["480P", "768P"], default="768P")
+    p.add_argument("--tier", choices=APPS, default="turbo", help="max is slower: 49 passes instead of 4")
+    p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--out", type=pathlib.Path)
+    p.add_argument("--sinew", default="target/release/sinew")
+    where = p.add_mutually_exclusive_group(required=True)
+    where.add_argument("--pod", action="store_true", help="rent a RunPod GPU for this run")
+    where.add_argument("--base", help="address of a running fv-serve")
+    where.add_argument("--prepare-only", action="store_true")
+    p.add_argument("--minutes", type=int, default=45, help="hard time limit for the pod")
+    p.add_argument("--yes", action="store_true", help="do not ask before renting")
+    a = p.parse_args()
+    if not a.prompt and not a.prepare_only:
+        p.error("--prompt is required")
+    if not 5 <= a.seconds <= 15:
+        p.error("--seconds must be from 5 to 15")
+    if a.look and not a.look.is_file():
+        p.error(f"{a.look} does not exist")
+    out = a.out or pathlib.Path("out") / f"{a.scene.stem}-h3"
+    out.mkdir(parents=True, exist_ok=True)
+
+    # Everything that can fail for free happens before a GPU is rented.
+    left = json.loads(a.scene.read_text())["duration"] - a.start
+    if left < 2:
+        raise Failure("H3 needs at least 2 seconds of motion after --start")
+    seconds = min(a.seconds, max(5, math.ceil(left)))
+    motion = out / "motion.mp4"
+    subprocess.run([a.sinew, "render", a.scene, "-o", motion, "--fps", str(FPS), "--quality", "live",
+                    "--width", str(MOTION[0]), "--height", str(MOTION[1]), "--start", str(round(a.start * FPS)),
+                    "--count", str(round(min(seconds, left) * FPS))], check=True)
+    print(f"motion reference: {motion}")
+    if a.prepare_only:
+        return
+
+    def finish(server):
+        request = {"prompt": DIRECTION + (LOOK if a.look else "") + a.prompt, "duration": seconds,
+                   "reference_video_urls": [server.upload(motion)], "resolution": a.resolution,
+                   "aspect_ratio": "16:9", "seed": a.seed}
+        if a.look:
+            request["reference_image_urls"] = [server.upload(a.look)]
+        began = time.monotonic()
+        result, video = server.generate(APPS[a.tier], request, 3000)
+        (out / "final.mp4").write_bytes(video)
+        record = {"tier": a.tier, "seconds_waited": round(time.monotonic() - began, 1), "seed": result.get("seed"),
+                  "timings": result.get("timings"), "prompt": request["prompt"], "duration": seconds,
+                  "resolution": a.resolution}
+        (out / "final.json").write_text(json.dumps(record, indent=2))
+        print(f"wrote {out / 'final.mp4'} after {record['seconds_waited']} s")
+
+    if a.base:
+        finish(Server(a.base, os.environ.get("FV_KEY", "")))
+        return
+    pod = Pod(os.environ.get("FV_REPO", ""), a.minutes)
+    most = MAX_USD_PER_HOUR * a.minutes / 60
+    print(f"This rents one {GPU} on RunPod for at most {a.minutes} minutes: ${most:.2f} at the ${MAX_USD_PER_HOUR}/hr cap.")
+    if not a.yes and input("Rent it? [y/N] ").strip().lower() != "y":
+        raise Failure("nothing was rented")
+    with pod as server:
+        finish(server)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Failure, subprocess.CalledProcessError) as e:
+        sys.exit(f"error: {e}")

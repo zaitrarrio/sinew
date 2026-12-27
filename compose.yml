@@ -1,0 +1,15 @@
+services:
+  stream:
+    build: .
+    init: true
+    env_file: .env
+    environment:
+      SINEW_LISTEN: 0.0.0.0:8080
+      SINEW_TOKEN: ${SINEW_TOKEN:?set SINEW_TOKEN in .env (openssl rand -hex 24)}
+      SINEW_ASSET: assets/head.sinew
+      SINEW_SCENE: scenes/hello.json
+      SINEW_WEB: web/dist
+    ports:
+      # Loopback only. Put a TLS proxy in front before exposing it.
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped

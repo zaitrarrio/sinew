@@ -1,0 +1,8 @@
+target
+.git
+.cache
+out
+web/node_modules
+web/dist
+web/src/pkg
+.env

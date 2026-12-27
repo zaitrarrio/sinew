@@ -1,0 +1,7 @@
+Sinew
+
+assets/head.sinew and crates/core/tests/fixtures/mhr_reference.sinew are derived from
+MHR (Momentum Human Rig), Copyright (c) Meta Platforms, Inc. and affiliates,
+licensed under the Apache License 2.0: https://github.com/facebookresearch/MHR
+Changes: cropped to the head and shoulders; eye and mouth caps removed; eyeballs, teeth,
+tongue and mouth lining added; pose correctives reduced to those driven by the neck and head.

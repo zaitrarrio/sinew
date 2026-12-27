@@ -1,0 +1,13 @@
+[package]
+name = "sinew-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sinew-core.workspace = true
+bytemuck.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

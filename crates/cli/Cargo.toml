@@ -1,0 +1,21 @@
+[package]
+name = "sinew-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sinew"
+path = "src/main.rs"
+
+[dependencies]
+sinew-core.workspace = true
+sinew-render.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+pollster.workspace = true
+png = "0.18"
+wgpu.workspace = true
+
+[lints]
+workspace = true

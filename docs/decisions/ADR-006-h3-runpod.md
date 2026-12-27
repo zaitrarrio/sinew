@@ -1,0 +1,25 @@
+# ADR-006: Finish video with H3 reference-to-video, through fastvideo-rs on RunPod
+
+**Status:** Accepted, not yet run on a GPU · **Date:** 2026-12-27 · Supersedes ADR-005
+
+## Context
+ADR-005 chose Wan2.1-Fun Control in upstream FastVideo. The target is now fastvideo-rs on RunPod. At commit
+2abe67b its Fun Control preset builds a 16-channel model, while the published checkpoint takes 48 channels
+(noise, control, reference), so that path needs an engine port before it can run.
+The same repository already serves H3 Ref2VA, which accepts video references.
+
+## Decision
+`tools/finish.py` renders the performance as a 24 fps clip and sends it to `fv-serve` as Video 1, with an
+optional photograph as Image 1, on `minimax/h3-turbo/reference-to-video`.
+
+- The pod comes from fastvideo-rs's own `runpod-pod.sh`: RTX PRO 6000, EU weights volume, $2.60/hr cap,
+  balance floor, wall-clock limit. The script deletes it on success, failure and interrupt.
+- All local work happens before the pod is rented.
+- The motion clip is sent at 832x480 whatever the output size. fastvideo-rs bounds reference video per frame,
+  not per clip, so a large reference would inflate the text encoder's input (its docs/ports/h3-ref2v.md 8.4).
+
+## Consequences
+- H3 follows the clip as a reference. Timing and expression should carry over, but nothing locks them per frame.
+- fastvideo-rs was validated on a GPU with image references only. The first run here is also the first with video.
+- H3 returns audio. There is no speech to match, so replace the soundtrack.
+- If expressions drift, the next step is per-frame control: port the 48-channel Fun Control input to fastvideo-rs.

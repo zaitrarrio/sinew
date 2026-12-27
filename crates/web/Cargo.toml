@@ -1,0 +1,21 @@
+[package]
+name = "sinew-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sinew-core.workspace = true
+sinew-render.workspace = true
+console_error_panic_hook = "0.1"
+wasm-bindgen = "=0.2.131"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+wgpu.workspace = true
+
+[lints]
+workspace = true
