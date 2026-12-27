@@ -17,7 +17,8 @@ FPS = 24  # H3's only frame rate
 MOTION = (832, 480)  # fastvideo-rs sizes reference video per frame, so keep the reference small
 APPS = {"turbo": "minimax/h3-turbo", "max": "minimax/h3-max"}
 GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
-MAX_USD_PER_HOUR = 2.60
+MAX_USD_PER_HOUR = 2.70
+MINUTES = 43  # with the hourly cap, at most $1.94 a run
 VOLUME = "bz0ofkfx45"  # fv-weights-h3-ltx-500, EU-RO-1: holds h3-base and h3-ref2va
 DIRECTION = (
     "Live-action footage of a real person that re-creates the performance in Video 1. Video 1 is a 3D "
@@ -63,6 +64,15 @@ def patient(what, seconds, attempt, pause):
                 raise
         time.sleep(pause)
     raise Failure(f"{what} did not finish within {seconds} s")
+
+
+def motion_frames(seconds, available):
+    """Frames to render: a length H3 keeps whole (17n + 5), inside the scene and its 15 s reference limit."""
+    limit = min(math.floor(available * FPS + 1e-6), 15 * FPS)
+    frames = math.ceil((seconds * FPS - 5) / 17) * 17 + 5
+    if frames > limit:
+        frames = (limit - 5) // 17 * 17 + 5
+    return frames if frames >= 2 * FPS else limit
 
 
 class Server:
@@ -156,7 +166,7 @@ def main():
     where.add_argument("--pod", action="store_true", help="rent a RunPod GPU for this run")
     where.add_argument("--base", help="address of a running fv-serve")
     where.add_argument("--prepare-only", action="store_true")
-    p.add_argument("--minutes", type=int, default=45, help="hard time limit for the pod")
+    p.add_argument("--minutes", type=int, default=MINUTES, help="hard time limit for the pod")
     p.add_argument("--yes", action="store_true", help="do not ask before renting")
     a = p.parse_args()
     if not a.prompt and not a.prepare_only:
@@ -176,7 +186,7 @@ def main():
     motion = out / "motion.mp4"
     subprocess.run([a.sinew, "render", a.scene, "-o", motion, "--fps", str(FPS), "--quality", "live",
                     "--width", str(MOTION[0]), "--height", str(MOTION[1]), "--start", str(round(a.start * FPS)),
-                    "--count", str(round(min(seconds, left) * FPS))], check=True)
+                    "--count", str(motion_frames(seconds, left))], check=True)
     print(f"motion reference: {motion}")
     if a.prepare_only:
         return
@@ -201,7 +211,7 @@ def main():
         return
     pod = Pod(os.environ.get("FV_REPO", ""), a.minutes)
     most = MAX_USD_PER_HOUR * a.minutes / 60
-    print(f"This rents one {GPU} on RunPod for at most {a.minutes} minutes: ${most:.2f} at the ${MAX_USD_PER_HOUR}/hr cap.")
+    print(f"This rents one {GPU} on RunPod for at most {a.minutes} minutes: ${most:.2f} at the ${MAX_USD_PER_HOUR:.2f}/hr cap.")
     if not a.yes and input("Rent it? [y/N] ").strip().lower() != "y":
         raise Failure("nothing was rented")
     with pod as server:

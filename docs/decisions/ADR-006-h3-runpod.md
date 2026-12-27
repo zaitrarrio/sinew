@@ -12,9 +12,12 @@ The same repository already serves H3 Ref2VA, which accepts video references.
 `tools/finish.py` renders the performance as a 24 fps clip and sends it to `fv-serve` as Video 1, with an
 optional photograph as Image 1, on `minimax/h3-turbo/reference-to-video`.
 
-- The pod comes from fastvideo-rs's own `runpod-pod.sh`: RTX PRO 6000, EU weights volume, $2.60/hr cap,
-  balance floor, wall-clock limit. The script deletes it on success, failure and interrupt.
+- The pod comes from fastvideo-rs's own `runpod-pod.sh`: RTX PRO 6000, EU weights volume, $2.70/hr cap
+  (RunPod quoted $2.69 on 2026-12-27), balance floor, 43-minute limit: at most $1.94 a run. The script
+  deletes it on success, failure and interrupt.
 - All local work happens before the pod is rented.
+- The motion clip has 17n + 5 frames, 124 for 5 s. fastvideo-rs trims references to that grid, so 120 frames
+  would lose the last 13.
 - The motion clip is sent at 832x480 whatever the output size. fastvideo-rs bounds reference video per frame,
   not per clip, so a large reference would inflate the text encoder's input (its docs/ports/h3-ref2v.md 8.4).
 
