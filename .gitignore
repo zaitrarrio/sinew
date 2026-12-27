@@ -6,3 +6,4 @@ web/public/data/
 out/
 .env
 .cache/
+finish.log
