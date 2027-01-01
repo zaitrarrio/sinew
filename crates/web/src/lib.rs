@@ -30,9 +30,7 @@ pub fn muscle_names() -> Vec<String> {
 #[wasm_bindgen]
 pub fn fingerprint(asset: &[u8], scene: &str) -> Result<String, JsError> {
     let scene = Scene::parse(scene).map_err(js)?;
-    let asset = Asset::parse(asset).map_err(js)?;
-    scene.suits(&asset).map_err(js)?;
-    let head = Head::new(Arc::new(asset), &scene.identity);
+    let head = Head::cast(Asset::parse(asset).map_err(js)?, &scene).map_err(js)?;
     Ok(format!("{:016x}", sim::fingerprint(Arc::new(head), &scene)))
 }
 
@@ -60,9 +58,7 @@ impl Avatar {
     /// Fails if the browser has no WebGPU.
     pub async fn create(canvas: HtmlCanvasElement, asset: Vec<u8>, scene: String) -> Result<Avatar, JsError> {
         let scene = Scene::parse(&scene).map_err(js)?;
-        let asset = Asset::parse(&asset).map_err(js)?;
-        scene.suits(&asset).map_err(js)?;
-        let head = Arc::new(Head::new(Arc::new(asset), &scene.identity));
+        let head = Arc::new(Head::cast(Asset::parse(&asset).map_err(js)?, &scene).map_err(js)?);
         let (width, height) = (canvas.width().max(2), canvas.height().max(2));
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::BROWSER_WEBGPU;

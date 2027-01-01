@@ -1,6 +1,6 @@
 # TDD-003: The whole body
 
-Pairs with ADR-010. Tests B1 to B8 are in `crates/core/tests/body.rs`; B9 is in `e2e/fingerprint.mjs`.
+Pairs with ADR-010 and ADR-011. Tests B1 to B8 and B10 to B12 are in `crates/core/tests/body.rs`; B9 is in `e2e/fingerprint.mjs`.
 
 | # | Requirement | Test | Pass limit |
 |---|---|---|---|
@@ -12,8 +12,11 @@ Pairs with ADR-010. Tests B1 to B8 are in `crates/core/tests/body.rs`; B9 is in 
 | B6 | The person is always dressed | the asset holds no skin except on head, neck and hands | exact |
 | B7 | Scenes drive the body | names, limits and sides resolve; frame N equals a fresh run to N; a head asset is refused with a reason | bit-exact |
 | B8 | Channels are sound | unique names, rest within limits, finite geometry at both ends of every channel | exact |
-| B9 | Same result in browser | hash of native vs WASM geometry for `scenes/standing.json` | bit-exact |
+| B9 | Same result in browser | hash of native vs WASM geometry for `scenes/standing.json` and `scenes/holding.json` | bit-exact |
+| B10 | A held key lies in the palm | gap to the skin with an open hand, in either hand, for three identities and with the arm anywhere | 0 to 2 mm |
+| B11 | A fist hides the key | share of the key behind fingers, seen looking into the palm, with an open and a closed hand | under 2%; over 70% |
+| B12 | Held things are checked | unknown hand or object; a head asset; a scene without any | named in the message; same mesh as before |
 
 Head scenes must not change: T1 to T9 stay as they are, and `assets/head.sinew` rebuilds byte for byte.
 
-Out of scope: simulated cloth, hands that avoid the body, contact with objects, a live body, walking.
+Out of scope: simulated cloth, hands that avoid the body, objects that change hands, a live body, walking.

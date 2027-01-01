@@ -8,6 +8,7 @@ await init({ module_or_path: read("web/src/pkg/sinew_web_bg.wasm") });
 for (const [asset, scene] of [
   ["assets/head.sinew", "scenes/hello.json"],
   ["assets/body.sinew", "scenes/standing.json"],
+  ["assets/body.sinew", "scenes/holding.json"],
 ]) {
   const wasm = fingerprint(read(asset), read(scene).toString());
   const native = execFileSync("target/release/sinew", ["fingerprint", scene]).toString().trim();

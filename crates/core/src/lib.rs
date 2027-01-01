@@ -11,6 +11,7 @@ pub mod head;
 pub mod live;
 pub mod math;
 pub mod muscles;
+pub mod prop;
 pub mod sim;
 
 /// Everything that can go wrong while loading an asset, scene or control message.

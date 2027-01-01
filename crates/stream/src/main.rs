@@ -247,9 +247,7 @@ async fn main() -> Result<()> {
     let bytes = std::fs::read(&c.asset)
         .with_context(|| format!("cannot read {}; build it with `task asset`", c.asset.display()))?;
     let demo = Scene::parse(&std::fs::read_to_string(&c.scene).context("cannot read the scene")?)?;
-    let asset = Asset::parse(&bytes)?;
-    demo.suits(&asset)?;
-    let head = Arc::new(Head::new(Arc::new(asset), &demo.identity));
+    let head = Arc::new(Head::cast(Asset::parse(&bytes)?, &demo)?);
     let hair = Arc::new(Hair::new(&head, &demo.hair, Profile::LIVE));
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let (adapter, device, queue) =

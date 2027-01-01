@@ -11,6 +11,7 @@ use crate::{
     hair::HairStyle,
     math::{V3, smoothstep},
     muscles::{self, Activations},
+    prop::Holds,
     sim::TICKS_PER_SECOND,
 };
 
@@ -137,6 +138,9 @@ pub struct Scene {
     pub aim: Vec<[f32; 4]>,
     /// Body channel to `[time, value]` keys (see `body::channels`). With this block the whole person is shown.
     pub body: Option<BTreeMap<String, Vec<[f32; 2]>>>,
+    /// What lies in a palm for the whole scene: `{"R": "key"}`. Needs `body`.
+    #[serde(default, skip_serializing_if = "Holds::is_empty")]
+    pub holds: Holds,
     #[serde(skip)]
     slots: Vec<(usize, String)>,
     #[serde(skip)]
@@ -203,6 +207,9 @@ impl Scene {
         }
         // `elbow_bend` and `elbow_bend_L` may both be keyed; the one that names a side wins.
         s.body_slots.sort_by_key(|(_, name)| name.ends_with("_L") || name.ends_with("_R"));
+        if !s.holds.is_empty() && s.body.is_none() {
+            return err("holds needs a `body` block, because a head has no hands");
+        }
         Ok(s)
     }
 

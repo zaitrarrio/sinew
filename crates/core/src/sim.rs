@@ -176,6 +176,9 @@ impl Take {
             return err(format!("fps must be between 1 and {TICKS_PER_SECOND}"));
         }
         scene.suits(&head.asset)?;
+        if scene.holds != head.asset.holds {
+            return err("the person does not hold what the scene says; make them with `Head::cast`");
+        }
         let frames = (scene.duration * fps as f32).round() as usize;
         if frames == 0 {
             return err("the scene is shorter than one frame");

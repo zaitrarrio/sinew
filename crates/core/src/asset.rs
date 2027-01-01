@@ -8,6 +8,7 @@ use crate::{
     body::Rig,
     err,
     math::{V3, Xf},
+    prop::Holds,
 };
 
 #[derive(Deserialize)]
@@ -162,6 +163,8 @@ pub mod region {
     pub const TROUSERS: u32 = 8;
     pub const SHOE: u32 = 9;
     pub const SOLE: u32 = 10;
+    /// Not in any file: `prop` adds it when a hand holds something.
+    pub const METAL: u32 = 11;
 }
 
 pub struct Joint {
@@ -205,6 +208,8 @@ pub struct Asset {
     /// How far each vertex of cloth stands off the skin it follows. Empty for the head.
     pub worn: Vec<V3>,
     pub body: Option<Figure>,
+    /// What `prop` put in the hands.
+    pub holds: Holds,
 }
 
 /// What the whole-body asset has and the head does not.
@@ -264,6 +269,7 @@ impl Asset {
                 .map_err(|e| Error(format!("bad pose names: {e}")))?,
             worn: if b.floats.contains_key("worn") { b.vec3("worn")? } else { vec![] },
             body: None,
+            holds: Holds::new(),
             identity_count: number("identity_count")?,
             mhr_vertices: number("mhr_vertices")?,
             head_joint: number("head_joint")?,

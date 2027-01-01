@@ -247,6 +247,20 @@ fn leather(in: MeshOut, n: vec3f, v: vec3f, px: f32) -> vec3f {
   base = mix(base, vec3f(0.030, 0.024, 0.021), lace * fine);
   return plain(in, n, v, base, mix(0.42, 0.75, laced), 0.04, 0.05);
 }
+/// Nickel-plated brass, a little worn. Metal has no colour of its own, so it is all reflections: the lights, and a
+/// dim room with a bright ceiling.
+fn metal(in: MeshOut, n0: vec3f, v: vec3f, px: f32) -> vec3f {
+  let r = in.rest; let fine = clamp(1.4 - px * 20.0, 0.0, 1.0);
+  let n = normalize(n0 + (vec3f(noise(r * 30.0), noise(r * 30.0 + 7.0), noise(r * 30.0 + 13.0)) - 0.5) * 0.10 * fine);
+  let key = normalize(g.key.xyz);
+  let s = light_depth(in.world + n * 0.06, 0.06, 2.5);
+  let tint = mix(vec3f(0.66, 0.60, 0.50), vec3f(0.60, 0.47, 0.27), smoothstep(0.45, 0.75, noise(r * 2.3)) * 0.6);
+  let m = reflect(-v, n);
+  var c = tint * (ambient(m) * 1.3 + FILL * 0.5 * smoothstep(0.1, 0.9, dot(m, normalize(DIR_FILL))));
+  c += tint * KEY * (0.30 * max(dot(n, key), 0.0) / PI + 0.9 * ggx(n, v, key, 0.34, 0.9)) * s[0];
+  c += tint * (RIM_A * ggx(n, v, normalize(DIR_A), 0.34, 0.9) + RIM_B * ggx(n, v, normalize(DIR_B), 0.34, 0.9));
+  return c;
+}
 /// Slow folds, as a slope to lean the normal by.
 fn folds(r: vec3f) -> vec3f {
   let f = vec3f(0.30, 0.16, 0.30); let e = 0.4; let b = noise(r * f);
@@ -283,6 +297,7 @@ fn folds(r: vec3f) -> vec3f {
   if (in.region == 8u) { return vec4f(trousers(in, normalize(n - folds(in.rest) * 1.1), v, px), 1.0); }
   if (in.region == 9u) { return vec4f(leather(in, n, v, px), 1.0); }
   if (in.region == 10u) { return vec4f(plain(in, n, v, vec3f(0.016, 0.013, 0.012), 0.7, 0.03, 0.05), 1.0); }
+  if (in.region == 11u) { return vec4f(metal(in, n, v, px), 1.0); }
   return vec4f(plain(in, n, v, vec3f(0.42, 0.16, 0.13), 0.3, 0.04, 0.3), 1.0);
 }
 
@@ -453,6 +468,7 @@ fn normal_value(n: vec3f) -> vec4f { return vec4f((g.view * vec4f(n, 0.0)).xyz *
   if (in.region == 3u) { return vec4f(1, 1, 1, 1); }
   if (in.region == 7u) { return vec4f(0.2, 0.2, 0.8, 1); }
   if (in.region == 8u) { return vec4f(0.1, 0.5, 0.5, 1); }
+  if (in.region == 11u) { return vec4f(1.0, 0.9, 0.1, 1); }
   if (in.region >= 9u) { return vec4f(0.6, 0.3, 0.1, 1); }
   return vec4f(0.4, 0.0, 0.1, 1);
 }

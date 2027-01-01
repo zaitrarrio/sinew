@@ -91,9 +91,7 @@ fn load(asset: Option<&Path>, scene: &Path) -> Result<(Arc<Head>, Scene)> {
     let asset = asset.unwrap_or(Path::new(usual));
     let bytes = std::fs::read(asset)
         .with_context(|| format!("cannot read {}; build it with `task asset`", asset.display()))?;
-    let asset = Asset::parse(&bytes)?;
-    scene.suits(&asset)?;
-    let head = Head::new(Arc::new(asset), &scene.identity);
+    let head = Head::cast(Asset::parse(&bytes)?, &scene)?;
     Ok((Arc::new(head), scene))
 }
 

@@ -1,12 +1,16 @@
-//! Acceptance tests B1 to B8 from docs/TDD-003-body.md.
-use std::sync::{Arc, OnceLock};
+//! Acceptance tests B1 to B8 and B10 to B12 from docs/TDD-003-body.md.
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use sinew_core::{
     asset::{Asset, Bundle, region},
     body::{self, Pose, Posture},
     control::Scene,
     head::{Geometry, Head},
-    math::{V3, dot, len, norm, sub},
+    math::{V3, cross, dot, len, norm, sub},
+    prop,
     sim::{DT, Profile, Sim, Take},
 };
 
@@ -261,4 +265,145 @@ fn b8_channels_are_named_once_and_rest_within_limits() {
         }
     }
     assert_eq!(Pose::default().place, None);
+}
+
+/// A person with a key in one hand.
+fn holder(hand: &str, identity: &[f32]) -> Head {
+    let asset = Asset::parse(&std::fs::read(BYTES).unwrap()).unwrap();
+    let scene = format!(
+        r#"{{"version":1,"fps":30,"duration":1,"identity":{identity:?},"body":{{}},"holds":{{"{hand}":"key"}}}}"#
+    );
+    Head::cast(asset, &Scene::parse(&scene).unwrap()).unwrap()
+}
+
+/// The key's vertices, the way out of the palm, and the triangles of the hand's skin.
+fn grip(h: &Head, g: &Geometry, left: bool) -> (Vec<V3>, V3, Vec<[V3; 3]>) {
+    let a = &h.asset;
+    let first = a.region.iter().position(|r| *r == region::METAL).unwrap();
+    let level = |over: bool| {
+        let of: Vec<usize> = (prop::key().points.iter().enumerate())
+            .filter(|(_, p)| if over { p[2] > 0.09 } else { p[2] < -0.09 })
+            .map(|(i, _)| first + i)
+            .collect();
+        centre(g, &of)
+    };
+    let hand = a.faces.iter().filter(|f| {
+        f.iter().all(|i| {
+            let (i, x) = (*i as usize, a.base[*i as usize][0]);
+            a.region[i] == region::SKIN && if left { x > 46.0 } else { x < -46.0 }
+        })
+    });
+    let hand = hand.map(|f| f.map(|i| g.positions[i as usize])).collect();
+    (g.positions[first..].to_vec(), norm(sub(level(true), level(false))), hand)
+}
+
+/// Where a line from `p` along `d` crosses triangles, and whether each crossing faces `d`.
+fn crossings<'a>(p: V3, d: V3, faces: &'a [[V3; 3]]) -> impl Iterator<Item = (f32, bool)> + 'a {
+    faces.iter().filter_map(move |[a, b, c]| {
+        let (ab, ac, n) = (sub(*b, *a), sub(*c, *a), cross(sub(*b, *a), sub(*c, *a)));
+        let (q, along) = (cross(d, ac), dot(ab, cross(d, ac)));
+        let s = sub(p, *a);
+        let (u, v) = (dot(s, q) / along, dot(d, cross(s, ab)) / along);
+        (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| (dot(ac, cross(s, ab)) / along, dot(n, d) > 0.0))
+    })
+}
+
+const OPEN: [(&str, f32); 3] = [("index_curl", 0.06), ("fingers_curl", 0.08), ("thumb_curl", 0.05)];
+
+fn held(h: &Head, set: &[(&str, f32)]) -> Geometry {
+    let mut p = Posture::default();
+    for (name, v) in set {
+        p.set(name, *v).unwrap();
+    }
+    let mut g = Geometry::default();
+    h.evaluate(&[0.0; 72], &h.asset.body.as_ref().unwrap().rig.pose(&p, [0.0; 6]), &mut g);
+    g
+}
+
+#[test]
+fn the_key_is_a_closed_solid() {
+    let key = prop::key();
+    let mut edges = HashMap::new();
+    let mut volume = 0.0;
+    for [a, b, c] in &key.faces {
+        for e in [(*a, *b), (*b, *c), (*c, *a)] {
+            *edges.entry(e).or_insert(0) += 1;
+        }
+        let [a, b, c] = [a, b, c].map(|i| key.points[*i as usize]);
+        volume += dot(a, cross(b, c)) / 6.0;
+    }
+    assert!(edges.iter().all(|((a, b), n)| *n == 1 && edges.get(&(*b, *a)) == Some(&1)));
+    println!("{} vertices, {volume:.2} cm3", key.points.len());
+    assert!((0.5..2.0).contains(&volume), "a key is about a cubic centimetre, facing outward: {volume}");
+    let (low, high) = key.points.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+    assert!((high - low - 6.0).abs() < 0.01);
+}
+
+#[test]
+fn b10_a_held_key_lies_in_the_palm() {
+    let strange: Vec<f32> = (0..45).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+    let opposite: Vec<f32> = strange.iter().map(|x| -x).collect();
+    let arms: [&[(&str, f32)]; 3] = [
+        &[],
+        &[("arm_forward", 60.0), ("elbow_bend", 60.0), ("forearm_turn_in", -85.0)],
+        &[("arm_out", 90.0)],
+    ];
+    for (hand, identity) in [("L", &[][..]), ("R", &[]), ("R", &strange), ("R", &opposite)] {
+        let h = holder(hand, identity);
+        for arm in arms {
+            let g = held(&h, &[&OPEN, arm].concat());
+            let (key, up, skin) = grip(&h, &g, hand == "L");
+            // Height over the skin of the palm, or of a finger, that faces the key.
+            let gap = key
+                .iter()
+                .filter_map(|p| {
+                    crossings(*p, up, &skin)
+                        .filter(|c| c.1)
+                        .map(|c| -c.0)
+                        .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+                })
+                .fold(f32::MAX, f32::min);
+            println!("{hand} {arm:?}: {:.2} mm over the skin", gap * 10.0);
+            assert!((-0.02..0.2).contains(&gap), "{hand} {arm:?}: {gap} cm");
+        }
+    }
+}
+
+#[test]
+fn b11_a_fist_hides_the_key() {
+    for hand in ["L", "R"] {
+        let h = holder(hand, &[]);
+        let hidden = |set: &[(&str, f32)]| {
+            let (key, up, skin) = grip(&h, &held(&h, set), hand == "L");
+            let under = key.iter().filter(|p| crossings(**p, up, &skin).any(|c| c.0 > 0.0)).count();
+            under as f32 / key.len() as f32
+        };
+        let (open, closed) =
+            (hidden(&OPEN), hidden(&[("index_curl", 1.0), ("fingers_curl", 1.0), ("thumb_curl", 1.0)]));
+        println!("{hand}: {:.0}% behind an open hand, {:.0}% behind a fist", open * 100.0, closed * 100.0);
+        assert!(open < 0.02 && closed > 0.7);
+    }
+}
+
+#[test]
+fn b12_held_things_are_checked() {
+    let parse = |holds: &str| {
+        Scene::parse(&format!(r#"{{"version":1,"fps":30,"duration":1,"body":{{}},"holds":{holds}}}"#))
+            .unwrap()
+    };
+    let asset = || Asset::parse(&std::fs::read(BYTES).unwrap()).unwrap();
+    let refused = |holds: &str| Head::cast(asset(), &parse(holds)).err().unwrap().to_string();
+    assert!(refused(r#"{"R":"sword"}"#).contains("no `sword`; a hand can hold key"));
+    assert!(refused(r#"{"left":"key"}"#).contains("`L` or `R`, not `left`"));
+    let e = Scene::parse(r#"{"version":1,"fps":30,"duration":1,"holds":{"R":"key"}}"#).unwrap_err();
+    assert!(e.to_string().contains("a head has no hands"), "{e}");
+    // Someone who was made without the key cannot play its scene.
+    let e = Take::bake(person(), &parse(r#"{"R":"key"}"#), Profile::LIVE).err().unwrap();
+    assert!(e.to_string().contains("does not hold"), "{e}");
+
+    // Without anything held, the mesh is the asset's own; with it, the person's own part does not move.
+    let bare = Head::cast(asset(), &parse("{}")).unwrap();
+    assert_eq!(bare.asset.base.len(), person().asset.base.len());
+    let (a, b) = (held(&bare, &OPEN), held(&holder("R", &[]), &OPEN));
+    assert!(a.positions == b.positions[..a.positions.len()] && a.normals == b.normals[..a.normals.len()]);
 }
