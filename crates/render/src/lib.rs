@@ -5,6 +5,8 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use sinew_core::{
+    asset::{Asset, region},
+    control::FACE,
     hair::{Hair, Kind, NODES, Strand},
     head::Head,
     math::{V3, add, cos, cross, dot, norm, scale, sin, sub},
@@ -19,8 +21,15 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 /// Vertical field of view in radians: about a 70 mm lens.
 const FOV: f32 = 0.50;
+/// Half the width of the shadow map in a head shot, and the depth it covers, in cm.
 const LIGHT_SPAN: f32 = 21.0;
 const LIGHT_DEPTH: f32 = 80.0;
+/// The same for a whole person.
+const BODY_SPAN: f32 = 105.0;
+const BODY_DEPTH: f32 = 340.0;
+/// Depth shown by the depth pass in a head shot, in cm.
+const PROXY_RANGE: f32 = 40.0;
+const BODY_RANGE: f32 = 150.0;
 
 /// What a picture shows. Everything but `Beauty` is a guide for a video model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,15 +57,18 @@ impl std::str::FromStr for Pass {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
-    /// Degrees around the head; positive moves toward the character's left.
+    /// Degrees around the aim; positive moves toward the character's left.
     pub orbit: f32,
     pub elevation: f32,
     /// cm
     pub distance: f32,
+    /// The point it looks at and turns about, in cm.
+    pub aim: V3,
 }
+/// A camera on the face, from orbit, elevation and distance.
 impl From<V3> for Camera {
     fn from([orbit, elevation, distance]: V3) -> Self {
-        Camera { orbit, elevation, distance }
+        Camera { orbit, elevation, distance, aim: FACE }
     }
 }
 
@@ -116,6 +128,42 @@ struct Globals {
     hair_color: [f32; 4],
     key: [f32; 4],
     size: [f32; 4],
+    shadow: [f32; 4],
+    proxy: [f32; 4],
+    floor: [f32; 4],
+    feet: [[f32; 4]; 4],
+}
+
+/// The floor under a whole person, and the parts of the soles that press on it.
+struct Stage {
+    height: f32,
+    /// Sole vertices at the left heel, left toe, right heel and right toe.
+    contacts: [Vec<u32>; 4],
+}
+
+impl Stage {
+    fn new(a: &Asset) -> Option<Stage> {
+        let height = a.body.as_ref()?.floor;
+        let pick = |left: bool, toe: bool| {
+            let at = |i: &u32| a.base[*i as usize];
+            (0..a.base.len() as u32)
+                .filter(|i| a.region[*i as usize] == region::SOLE && (at(i)[0] > 0.0) == left)
+                .filter(|i| if toe { at(i)[2] > 9.0 } else { at(i)[2] < -8.0 })
+                .collect()
+        };
+        Some(Stage {
+            height,
+            contacts: [pick(true, false), pick(true, true), pick(false, false), pick(false, true)],
+        })
+    }
+
+    fn feet(&self, positions: &[V3]) -> [[f32; 4]; 4] {
+        self.contacts.each_ref().map(|of| {
+            let share = 1.0 / of.len().max(1) as f32;
+            let c = of.iter().fold([0.0; 3], |sum, i| add(sum, scale(positions[*i as usize], share)));
+            [c[0], c[1] - self.height, c[2], 0.0]
+        })
+    }
 }
 
 #[repr(C)]
@@ -195,6 +243,9 @@ pub struct Renderer {
     mesh_proxy: wgpu::RenderPipeline,
     hair_proxy: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
+    floor: wgpu::RenderPipeline,
+    floor_proxy: wgpu::RenderPipeline,
+    stage: Option<Stage>,
     scratch: Vec<[f32; 4]>,
 }
 
@@ -458,6 +509,9 @@ impl Renderer {
             hair_shadow: pipeline(&main, shadow("vs_hair_shadow")),
             mesh_proxy: pipeline(&main, proxy("vs_mesh", "fs_mesh_proxy")),
             hair_proxy: pipeline(&main, proxy("vs_hair", "fs_hair_proxy")),
+            floor: pipeline(&main, beauty("vs_floor", "fs_floor", false)),
+            floor_proxy: pipeline(&main, proxy("vs_floor", "fs_floor_proxy")),
+            stage: Stage::new(a),
             resolve: pipeline(
                 &last,
                 P {
@@ -511,18 +565,25 @@ impl Renderer {
         self.queue.write_buffer(&self.guides, 0, bytemuck::cast_slice(&self.scratch));
 
         let (o, e) = (camera.orbit.to_radians(), camera.elevation.to_radians());
-        let target = [0.0, 159.6, 3.5];
+        let target = camera.aim;
         let back = [sin(o) * cos(e), sin(e), cos(o) * cos(e)];
         let eye = add(target, scale(back, camera.distance));
         let view = look(eye, target);
         let (w, h) = (self.options.width as f32, self.options.height as f32);
         let ss = if pass == Pass::Beauty { self.options.supersample as f32 } else { 1.0 };
         let key = norm([-0.52, 0.62, 0.80]);
-        let light_at = [0.0, 159.0, 3.0];
-        let light = mul(
-            orthographic(LIGHT_SPAN, LIGHT_DEPTH),
-            look(add(light_at, scale(key, LIGHT_DEPTH * 0.5)), light_at),
-        );
+        // A whole person needs a wider shadow map, so it follows the framing: as fine as ever on a face,
+        // and coarser from further away.
+        let (far, span, depth, light_at, middle, range) = match self.stage {
+            None => (400.0, LIGHT_SPAN, LIGHT_DEPTH, [0.0, 159.0, 3.0], [0.0, 158.0, 4.0], PROXY_RANGE),
+            Some(_) => {
+                let wide = (camera.distance / 70.0).max(1.0);
+                let span = (LIGHT_SPAN * wide).min(BODY_SPAN);
+                (1500.0, span, BODY_DEPTH, target, target, (PROXY_RANGE * wide).min(BODY_RANGE))
+            }
+        };
+        let coarse = span / LIGHT_SPAN;
+        let light = mul(orthographic(span, depth), look(add(light_at, scale(key, depth * 0.5)), light_at));
         // The eyes converge on a point one metre away along the gaze.
         let [yaw, pitch] = frame.gaze;
         let aim = scale([sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)], 100.0);
@@ -533,7 +594,7 @@ impl Renderer {
         let t = g.head.t;
         let c = self.options.hair_color;
         let globals = Globals {
-            view_proj: mul(perspective(w / h, 5.0, 400.0), view),
+            view_proj: mul(perspective(w / h, 5.0, far), view),
             view,
             light_proj: light,
             eye: [eye[0], eye[1], eye[2], 1.05 * (FOV * 0.5).tan() / (h * ss)],
@@ -544,6 +605,13 @@ impl Renderer {
             hair_color: [c[0], c[1], c[2], 1.0],
             key: [key[0], key[1], key[2], 0.0],
             size: [w * ss, h * ss, ss, pass as u32 as f32],
+            shadow: [depth, (1.0 / coarse).max(0.4), 1.0 + 0.5 * (coarse - 1.0), 0.0],
+            proxy: [middle[0], middle[1], middle[2], range],
+            floor: match &self.stage {
+                Some(s) => [0.0, s.height, 0.0, 1.0],
+                None => [0.0; 4],
+            },
+            feet: self.stage.as_ref().map_or([[0.0; 4]; 4], |s| s.feet(&g.positions)),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
     }
@@ -602,6 +670,10 @@ impl Renderer {
                 });
                 p.set_bind_group(1, &self.shadow_group, &[]);
                 self.shapes(&mut p, &self.mesh, &self.hair);
+                if self.stage.is_some() {
+                    p.set_pipeline(&self.floor);
+                    p.draw(0..6, 0..1);
+                }
                 p.set_pipeline(&self.background);
                 p.draw(0..3, 0..1);
             }
@@ -621,6 +693,10 @@ impl Renderer {
                 ..Default::default()
             });
             self.shapes(&mut p, &self.mesh_proxy, &self.hair_proxy);
+            if self.stage.is_some() {
+                p.set_pipeline(&self.floor_proxy);
+                p.draw(0..6, 0..1);
+            }
         }
         finish(&mut enc);
         self.queue.submit([enc.finish()]);

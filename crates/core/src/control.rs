@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Error, err,
+    Error,
+    asset::Asset,
+    body::{self, Posture},
+    err,
     hair::HairStyle,
     math::{V3, smoothstep},
     muscles::{self, Activations},
@@ -21,6 +24,8 @@ pub struct Controls {
     pub gaze: [f32; 2],
     /// Air velocity in cm/s.
     pub wind: V3,
+    /// Everything below the neck. Only the body asset shows it.
+    pub body: Posture,
 }
 
 /// A partial update sent by a live client. Absent fields keep their value.
@@ -76,6 +81,9 @@ impl Controls {
     }
 }
 
+/// The middle of the face in the bind pose.
+pub const FACE: V3 = [0.0, 159.6, 3.5];
+
 /// Lid closure `t` seconds after a blink begins: fast shut, slower open.
 pub fn blink_curve(t: f32) -> f32 {
     smoothstep(0.0, 0.05, t) * (1.0 - smoothstep(0.10, 0.20, t))
@@ -124,8 +132,15 @@ pub struct Scene {
     /// `[time, orbit degrees, elevation degrees, distance cm]` keys.
     #[serde(default)]
     pub camera: Vec<[f32; 4]>,
+    /// `[time, x, y, z]` keys in cm: the point that the camera looks at and turns about.
+    #[serde(default)]
+    pub aim: Vec<[f32; 4]>,
+    /// Body channel to `[time, value]` keys (see `body::channels`). With this block the whole person is shown.
+    pub body: Option<BTreeMap<String, Vec<[f32; 2]>>>,
     #[serde(skip)]
     slots: Vec<(usize, String)>,
+    #[serde(skip)]
+    body_slots: Vec<(usize, String)>,
 }
 
 fn sample<const N: usize>(keys: &[[f32; N]], t: f32, empty: [f32; N]) -> [f32; N] {
@@ -181,6 +196,13 @@ impl Scene {
         check("gaze.pitch", &s.gaze.pitch)?;
         check("wind", &s.wind)?;
         check("camera", &s.camera)?;
+        check("aim", &s.aim)?;
+        for (name, keys) in s.body.iter().flatten() {
+            check(name, keys)?;
+            s.body_slots.extend(body::resolve(name)?.into_iter().map(|i| (i, name.clone())));
+        }
+        // `elbow_bend` and `elbow_bend_L` may both be keyed; the one that names a side wins.
+        s.body_slots.sort_by_key(|(_, name)| name.ends_with("_L") || name.ends_with("_R"));
         Ok(s)
     }
 
@@ -206,6 +228,13 @@ impl Scene {
         c.gaze = [one(&self.gaze.yaw), one(&self.gaze.pitch)];
         let [_, x, y, z] = sample(&self.wind, t, [0.0; 4]);
         c.wind = [x, y, z];
+        if let Some(tracks) = &self.body {
+            for (slot, name) in &self.body_slots {
+                if !tracks[name].is_empty() {
+                    c.body.put(*slot, one(&tracks[name]));
+                }
+            }
+        }
         c.limited()
     }
 
@@ -213,5 +242,19 @@ impl Scene {
     pub fn camera(&self, t: f32) -> V3 {
         let [_, orbit, elevation, distance] = sample(&self.camera, t, [0.0, 0.0, 0.0, 70.0]);
         [orbit, elevation, distance]
+    }
+
+    /// The point that the camera looks at; the middle of the face unless the scene says otherwise.
+    pub fn aim(&self, t: f32) -> V3 {
+        let [_, x, y, z] = sample(&self.aim, t, [0.0, FACE[0], FACE[1], FACE[2]]);
+        [x, y, z]
+    }
+
+    /// Whether this asset can play the scene.
+    pub fn suits(&self, asset: &Asset) -> Result<(), Error> {
+        if self.body.is_some() && asset.body.is_none() {
+            return err("this scene has a `body` block, which needs the whole-body asset, assets/body.sinew");
+        }
+        Ok(())
     }
 }

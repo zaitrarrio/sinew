@@ -5,3 +5,8 @@ MHR (Momentum Human Rig), Copyright (c) Meta Platforms, Inc. and affiliates,
 licensed under the Apache License 2.0: https://github.com/facebookresearch/MHR
 Changes: cropped to the head and shoulders; eye and mouth caps removed; eyeballs, teeth,
 tongue and mouth lining added; pose correctives reduced to those driven by the neck and head.
+
+assets/body.sinew and crates/core/tests/fixtures/mhr_body.sinew are derived from the same work
+under the same licence. Changes: as above, without the crop; skin under the clothes left out;
+sweater and trousers made from the skin's surface; shoes and a breathing shape added; pose
+correctives reduced to those driven by the joints that Sinew poses.

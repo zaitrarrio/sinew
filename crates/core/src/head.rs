@@ -3,12 +3,10 @@ use std::sync::Arc;
 
 use crate::{
     asset::Asset,
+    body::Pose,
     math::{Q, V3, Xf, add, cos, cross, norm, qmul, scale, sin, sub},
     muscles::SHAPES,
 };
-
-/// Neck and head angles in radians: neck twist, lean, bend, then head twist, lean, bend.
-pub type Pose = [f32; 6];
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Geometry {
@@ -66,6 +64,9 @@ impl Head {
         for (i, w) in identity.iter().take(asset.identity_count).enumerate() {
             asset.shapes.add(i, *w, &mut neutral);
         }
+        for (p, off) in neutral.iter_mut().zip(&asset.worn) {
+            *p = add(*p, *off);
+        }
         let mut neutral_normals = vec![];
         vertex_normals(&neutral, &asset.faces, &mut neutral_normals);
         let mut eye_centers = asset.eye_centers;
@@ -84,14 +85,17 @@ impl Head {
         let a = &*self.asset;
         let mut params = vec![[0.0f32; 7]; a.joints.len()];
         for l in &a.links {
-            params[l.joint][l.channel] += l.value * pose[l.angle];
+            params[l.joint][l.channel] += l.value * pose.angles[l.angle];
         }
 
         let mut rest = self.neutral.clone();
         for (i, w) in expression.iter().enumerate() {
             a.shapes.add(a.identity_count + i, *w, &mut rest);
         }
-        if pose.iter().any(|p| *p != 0.0) {
+        if let Some(body) = &a.body {
+            body.breath.add(0, pose.breath, &mut rest);
+        }
+        if pose.angles.iter().any(|p| *p != 0.0) {
             let f: Vec<[f32; 6]> = params[2..].iter().map(|p| features([p[3], p[4], p[5]])).collect();
             let mut hidden = vec![0.0f32; a.correctives.len()];
             for (row, input, w) in &a.corrective_net {
@@ -111,7 +115,7 @@ impl Head {
             };
             world.push(match j.parent {
                 Some(i) => world[i].then(local),
-                None => local,
+                None => pose.place.map_or(local, |p| p.then(local)),
             });
         }
         let skin: Vec<Xf> = world

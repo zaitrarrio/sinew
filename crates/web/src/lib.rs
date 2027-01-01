@@ -30,7 +30,9 @@ pub fn muscle_names() -> Vec<String> {
 #[wasm_bindgen]
 pub fn fingerprint(asset: &[u8], scene: &str) -> Result<String, JsError> {
     let scene = Scene::parse(scene).map_err(js)?;
-    let head = Head::new(Arc::new(Asset::parse(asset).map_err(js)?), &scene.identity);
+    let asset = Asset::parse(asset).map_err(js)?;
+    scene.suits(&asset).map_err(js)?;
+    let head = Head::new(Arc::new(asset), &scene.identity);
     Ok(format!("{:016x}", sim::fingerprint(Arc::new(head), &scene)))
 }
 
@@ -58,7 +60,9 @@ impl Avatar {
     /// Fails if the browser has no WebGPU.
     pub async fn create(canvas: HtmlCanvasElement, asset: Vec<u8>, scene: String) -> Result<Avatar, JsError> {
         let scene = Scene::parse(&scene).map_err(js)?;
-        let head = Arc::new(Head::new(Arc::new(Asset::parse(&asset).map_err(js)?), &scene.identity));
+        let asset = Asset::parse(&asset).map_err(js)?;
+        scene.suits(&asset).map_err(js)?;
+        let head = Arc::new(Head::new(Arc::new(asset), &scene.identity));
         let (width, height) = (canvas.width().max(2), canvas.height().max(2));
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::BROWSER_WEBGPU;
@@ -88,7 +92,7 @@ impl Avatar {
             bare: false,
         };
         let renderer = Renderer::new(&device, &queue, config.format, &head, live.hair(), options);
-        let camera = Camera { orbit: 0.0, elevation: 0.0, distance: 68.0 };
+        let camera = Camera::from([0.0, 0.0, 68.0]);
         Ok(Avatar {
             live,
             scene,
@@ -114,7 +118,7 @@ impl Avatar {
         self.live.idle = on;
     }
     pub fn set_camera(&mut self, orbit: f32, elevation: f32, distance: f32) {
-        self.camera = Camera { orbit, elevation, distance };
+        self.camera = Camera::from([orbit, elevation, distance]);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {

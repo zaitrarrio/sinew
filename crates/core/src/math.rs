@@ -3,7 +3,7 @@ pub type V3 = [f32; 3];
 /// Quaternion as x, y, z, w.
 pub type Q = [f32; 4];
 
-pub use libm::{cosf as cos, expf as exp, sinf as sin};
+pub use libm::{acosf as acos, asinf as asin, atan2f as atan2, cosf as cos, expf as exp, sinf as sin};
 
 pub fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -69,6 +69,32 @@ pub fn qfrom_to(a: V3, b: V3) -> Q {
     }
     let c = cross(a, b);
     qnorm([c[0], c[1], c[2], w])
+}
+
+/// A 3x3 matrix as columns.
+pub type M3 = [V3; 3];
+
+pub fn mat_apply(m: &M3, v: V3) -> V3 {
+    add(add(scale(m[0], v[0]), scale(m[1], v[1])), scale(m[2], v[2]))
+}
+pub fn mat_mul(a: &M3, b: &M3) -> M3 {
+    b.map(|c| mat_apply(a, c))
+}
+pub fn mat_t(m: &M3) -> M3 {
+    std::array::from_fn(|r| std::array::from_fn(|c| m[c][r]))
+}
+/// `a` transposed, times `b`.
+pub fn mat_tmul(a: &M3, b: &M3) -> M3 {
+    b.map(|c| a.map(|r| dot(r, c)))
+}
+pub fn mat_of(q: Q) -> M3 {
+    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| qrot(q, axis))
+}
+/// Rotation about axis x, y or z (0, 1 or 2).
+pub fn mat_rot(axis: usize, angle: f32) -> M3 {
+    let mut q = [0.0, 0.0, 0.0, cos(0.5 * angle)];
+    q[axis] = sin(0.5 * angle);
+    mat_of(q)
 }
 
 /// Translation, rotation and uniform scale.

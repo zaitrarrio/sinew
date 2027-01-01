@@ -2,7 +2,8 @@
 
 One procedural human, driven by facial muscles, for two jobs: **code2video** and **live avatars**.
 A single Rust core computes the face and hair. The same code renders video files, runs in the
-browser with WebGPU, and streams from a server GPU. This slice covers head and shoulders.
+browser with WebGPU, and streams from a server GPU. Rendered scenes can show the whole, dressed person; live
+avatars cover head and shoulders.
 
 ## Quick start
 
@@ -35,6 +36,28 @@ A scene is JSON: keys are `[seconds, value]`, eased between. See [scenes/hello.j
 - fps must divide 120, because the simulation ticks 120 times a second.
 
 `task proxies` writes depth, normal and part-ID videos to guide a video model.
+
+### The whole body
+
+Add a `body` block, even an empty one, and the scene shows a whole person standing on a floor. See
+[scenes/standing.json](scenes/standing.json).
+
+```json
+"camera": [[0, 20, 4, 400]], "aim": [[0, 0, 90, 0]],
+"body": {
+  "weight": [[1, 0], [2, 1]],
+  "breath": [[0, 0], [1.5, 1], [4, 0]],
+  "arm_forward_R": [[2, 2], [3, 34]], "elbow_bend_R": [[2, 16], [3, 88]]
+}
+```
+
+- `target/release/sinew channels` lists every channel with its unit, rest value and limits. Unkeyed ones stay at rest,
+  which is a relaxed stance. As with muscles, a name without `_L` or `_R` means both sides; a track for one side wins.
+- Feet stay where `foot_out`, `foot_forward` and `foot_up` put them while `weight` and `pelvis_*` move the hips.
+  Set `leg_free` to 1 to pose a leg by its joints.
+- `aim` is the point the camera looks at and turns about, in cm: x toward the character's left, y up from the floor,
+  z forward. Without it the camera stays on the face. 400 cm with an aim at y 90 shows head to foot.
+- `head` still turns the neck and head, on top of whatever the spine does.
 
 ## Directing a performance
 
@@ -153,17 +176,18 @@ Over the WebSocket at `/stream`, send `{"type":"hello","token":"..."}` first, th
 |---|---|
 | `crates/core` | Muscles, rig, hair and timing. Deterministic, no GPU |
 | `crates/render` | wgpu renderer and WGSL shaders |
-| `crates/cli` | `sinew render`, `fingerprint`, `bench` |
+| `crates/cli` | `sinew render`, `fingerprint`, `bench`, `channels` |
 | `crates/stream` | WebSocket server and encoder |
 | `crates/web`, `web` | WASM bindings and the TypeScript client |
-| `tools/convert.py` | Builds the head asset from MHR |
+| `tools/convert.py`, `tools/dress.py` | Build the head and body assets from MHR, and the clothes |
 | `tools/perform.py`, `tools/voice.py`, `takes` | Performance compiler, its voices and example takes |
-| `docs` | Decisions and the test plans ([head](docs/TDD-001-head-slice.md), [performance](docs/TDD-002-performance.md)) |
+| `docs` | Decisions and the test plans ([head](docs/TDD-001-head-slice.md), [performance](docs/TDD-002-performance.md), [body](docs/TDD-003-body.md)) |
 
 ## Known limits
 
 - Muscles blend sculpted shapes. There is no simulated tissue, so skin does not slide or wrinkle dynamically.
 - Muscle gains were set by eye, not fitted to captured faces.
+- Clothes follow the skin and do not fold or swing. Hands can pass through the body.
 - Hair strands collide with the head but not with each other, and do not store twist.
 - The browser version needs WebGPU. The server version needs WebCodecs and a low-loss network.
 - Lip-sync is for rendered takes, in English, without a tongue. Live avatars have no lip-sync or face tracking yet;

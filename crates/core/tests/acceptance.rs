@@ -37,11 +37,7 @@ fn t1_rig_matches_metas_model_within_a_hundredth_of_a_millimetre() {
     for case in 0..6 {
         let h = Head::new(asset.clone(), &ident[case * 45..][..45]);
         let mut g = Geometry::default();
-        h.evaluate(
-            expr[case * 72..][..72].try_into().unwrap(),
-            pose[case * 6..][..6].try_into().unwrap(),
-            &mut g,
-        );
+        h.evaluate(expr[case * 72..][..72].try_into().unwrap(), &pose[case * 6..][..6].into(), &mut g);
         let worst = (0..n)
             .map(|v| dist(g.positions[v], want[(case * n + v) * 3..][..3].try_into().unwrap()))
             .fold(0.0, f32::max);
@@ -113,7 +109,7 @@ fn t2_closing_the_lips_never_pushes_them_through_each_other() {
         act.set("digastric", digastric).unwrap();
         act.set("orbicularis_oris_closing", closing).unwrap();
         let mut g = Geometry::default();
-        h.evaluate(&muscles::shape_weights(&act, &a.expressions), &[0.0; 6], &mut g);
+        h.evaluate(&muscles::shape_weights(&act, &a.expressions), &[0.0; 6][..].into(), &mut g);
         g.positions[upper][1] - g.positions[lower][1]
     };
     let rest = gap(0.0, 0.0);
