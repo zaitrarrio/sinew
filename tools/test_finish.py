@@ -109,6 +109,11 @@ class PromptTest(unittest.TestCase):
         for name, variant in finish.VARIANTS.items():
             self.assertEqual("<Picture 1>" in finish.direction(name, "x"), variant.photo, name)
 
+    def test_hair_comes_from_the_photo_when_there_is_one(self):
+        self.assertIn("hair or bare scalp exactly as in <Picture 1>", finish.direction("photo", "x"))
+        self.assertNotIn("strands of hair", finish.direction("photo", "x"))
+        self.assertIn("strands of hair", finish.direction("shaded", "x"))
+
     def test_the_normal_map_is_explained_as_a_code_not_a_look(self):
         self.assertIn("surface direction", finish.direction("normal", "x"))
         self.assertNotIn("surface direction", finish.direction("shaded", "x"))

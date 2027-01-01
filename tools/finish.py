@@ -48,6 +48,7 @@ def direction(name, look):
     variant = VARIANTS[name]
     source = SOURCES[variant.render]
     person = "the real person in <Picture 1>, with the same face, hair and skin" if variant.photo else "a real person"
+    hair = "hair or bare scalp exactly as in <Picture 1>" if variant.photo else "individual strands of hair"
     identity = ("<Subject 1> (appears in [Shot 1]): fully_preserved - the identity, hair and skin come from <Picture 1>.\n"
                 if variant.photo else "")
     return f"""subject_definitions:
@@ -64,7 +65,7 @@ retention_analysis:
 
 detailed_description:
 The target video is photorealistic live-action footage from a cinema camera. {look}
-[Shot 1] One continuous shot with the framing and slow camera movement of <Video 1>. <Subject 1> is a living human being: skin with pores, fine hairs, small blemishes and natural uneven colour, moist eyes with real reflections, individual strands of hair, and clothing of real woven fabric with visible texture. <Subject 1> performs <Subject 2> exactly in time with <Video 1>, turning the head, blinking, and moving the brows, cheeks, lips and jaw at the same moments and by the same amounts, while the skin folds and creases naturally around the eyes and mouth. The light falls on the face as it would on location, with soft shadows and gentle film grain. <Subject 1> does not speak.
+[Shot 1] One continuous shot with the framing and slow camera movement of <Video 1>. <Subject 1> is a living human being: skin with pores, fine hairs, small blemishes and natural uneven colour, moist eyes with real reflections, {hair}, and clothing of real woven fabric with visible texture. <Subject 1> performs <Subject 2> exactly in time with <Video 1>, turning the head, blinking, and moving the brows, cheeks, lips and jaw at the same moments and by the same amounts, while the skin folds and creases naturally around the eyes and mouth. The light falls on the face as it would on location, with soft shadows and gentle film grain. <Subject 1> does not speak.
 
 overall_soundscape:
 Quiet indoor room tone.
