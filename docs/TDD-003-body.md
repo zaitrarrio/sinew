@@ -1,0 +1,19 @@
+# TDD-003: The whole body
+
+Pairs with ADR-010. Tests B1 to B8 are in `crates/core/tests/body.rs`; B9 is in `e2e/fingerprint.mjs`.
+
+| # | Requirement | Test | Pass limit |
+|---|---|---|---|
+| B1 | The body rig reproduces MHR | Rust vs Meta's PyTorch model on random identity, expression and full-body pose | max error 0.01 mm |
+| B2 | Channels do what their names say | hand, head, chest and foot move the stated way; a T-pose arm is straight and level | as stated |
+| B3 | Planted feet stay planted | soles while the hips shift, drop, twist and bend; and for an extreme `identity` | slip 0.1 mm, floor 0.5 mm |
+| B4 | Left and right mirror | hands and feet of mirrored postures | 0.5 mm |
+| B5 | The default is a person at ease | hands hang beside the thighs and clear of them, feet under the hips, head over the middle | gap over 3 mm |
+| B6 | The person is always dressed | the asset holds no skin except on head, neck and hands | exact |
+| B7 | Scenes drive the body | names, limits and sides resolve; frame N equals a fresh run to N; a head asset is refused with a reason | bit-exact |
+| B8 | Channels are sound | unique names, rest within limits, finite geometry at both ends of every channel | exact |
+| B9 | Same result in browser | hash of native vs WASM geometry for `scenes/standing.json` | bit-exact |
+
+Head scenes must not change: T1 to T9 stay as they are, and `assets/head.sinew` rebuilds byte for byte.
+
+Out of scope: simulated cloth, hands that avoid the body, contact with objects, a live body, walking.
