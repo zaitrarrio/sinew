@@ -29,13 +29,14 @@ tasks:
       - pnpm --dir web install --frozen-lockfile
 
   asset:
-    desc: Rebuild assets/head.sinew and the parity fixture from Meta's MHR release (needs Python 3.12+)
+    desc: Rebuild assets/head.sinew, assets/body.sinew and the parity fixtures from Meta's MHR release (needs Python 3.12+)
     cmds:
       - python3 -m venv .cache/venv
       - .cache/venv/bin/pip install -q "mhr>=1.2" numpy torch
       - mkdir -p {{.MHR_DIR}}
       - test -f {{.MHR_DIR}}/assets/lod1.npz || .cache/venv/bin/mhr-download-assets --lod 1 --dest {{.MHR_DIR}}
       - .cache/venv/bin/python tools/convert.py {{.MHR_DIR}}/assets assets/head.sinew --fixture crates/core/tests/fixtures/mhr_reference.sinew
+      - .cache/venv/bin/python tools/convert.py {{.MHR_DIR}}/assets assets/body.sinew --body --fixture crates/core/tests/fixtures/mhr_body.sinew
 
   typecheck:
     desc: Check formatting, lints and types
@@ -47,7 +48,7 @@ tasks:
       - pnpm --dir web typecheck
 
   test:
-    desc: Run unit and acceptance tests (T1 to T9, P1 to P10)
+    desc: Run unit and acceptance tests (T1 to T9, B1 to B9, P1 to P10)
     deps: [wasm, native]
     cmds:
       - cargo test --workspace --locked

@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod asset;
+pub mod body;
 pub mod control;
 pub mod hair;
 pub mod head;

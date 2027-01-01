@@ -13,18 +13,20 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use sinew_core::{
     asset::Asset,
+    body,
     control::Scene,
     head::Head,
     sim::{DT, Profile, Sim, Take},
 };
-use sinew_render::{Capture, Options, Pass, Renderer, open_device};
+use sinew_render::{Camera, Capture, Options, Pass, Renderer, open_device};
 
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Head asset built by `task asset`.
-    #[arg(long, env = "SINEW_ASSET", default_value = "assets/head.sinew", global = true)]
-    asset: PathBuf,
+    /// Asset built by `task asset`. Defaults to assets/body.sinew for a scene with a `body` block, and to
+    /// assets/head.sinew for any other.
+    #[arg(long, global = true)]
+    asset: Option<PathBuf>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -37,6 +39,8 @@ enum Cmd {
     Fingerprint { scene: PathBuf },
     /// Time the CPU work of the live profile.
     Bench { scene: PathBuf },
+    /// List the channels of a scene's `body` block as JSON: name, unit, rest, min, max and meaning.
+    Channels,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -80,16 +84,20 @@ struct RenderArgs {
     supersample: u32,
 }
 
-fn load(asset: &Path, scene: &Path) -> Result<(Arc<Head>, Scene)> {
-    let bytes = std::fs::read(asset)
-        .with_context(|| format!("cannot read {}; build it with `task asset`", asset.display()))?;
+fn load(asset: Option<&Path>, scene: &Path) -> Result<(Arc<Head>, Scene)> {
     let text = std::fs::read_to_string(scene).with_context(|| format!("cannot read {}", scene.display()))?;
     let scene = Scene::parse(&text)?;
-    let head = Head::new(Arc::new(Asset::parse(&bytes)?), &scene.identity);
+    let usual = if scene.body.is_some() { "assets/body.sinew" } else { "assets/head.sinew" };
+    let asset = asset.unwrap_or(Path::new(usual));
+    let bytes = std::fs::read(asset)
+        .with_context(|| format!("cannot read {}; build it with `task asset`", asset.display()))?;
+    let asset = Asset::parse(&bytes)?;
+    scene.suits(&asset)?;
+    let head = Head::new(Arc::new(asset), &scene.identity);
     Ok((Arc::new(head), scene))
 }
 
-fn render(asset: &Path, a: &RenderArgs) -> Result<()> {
+fn render(asset: Option<&Path>, a: &RenderArgs) -> Result<()> {
     ensure!(a.width.is_multiple_of(2) && a.height.is_multiple_of(2), "width and height must be even");
     let (head, mut scene) = load(asset, &a.scene)?;
     let fps = a.fps.unwrap_or(scene.fps);
@@ -123,7 +131,8 @@ fn render(asset: &Path, a: &RenderArgs) -> Result<()> {
     let capture = Capture::new(&device, a.width, a.height);
     let mut pixels = vec![];
     let mut shoot = |n: usize| -> Result<Vec<u8>> {
-        let camera = scene.camera(n as f32 / fps as f32).into();
+        let t = n as f32 / fps as f32;
+        let camera = Camera { aim: scene.aim(t), ..scene.camera(t).into() };
         renderer.draw(&take.frame(n), camera, a.pass, &capture.view, |enc| capture.copy(enc));
         capture.read(&mut pixels).map_err(anyhow::Error::msg)?;
         Ok(std::mem::take(&mut pixels))
@@ -167,15 +176,27 @@ fn render(asset: &Path, a: &RenderArgs) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let asset = cli.asset.as_deref();
     match &cli.command {
-        Cmd::Render(a) => render(&cli.asset, a),
+        Cmd::Render(a) => render(asset, a),
         Cmd::Fingerprint { scene } => {
-            let (head, scene) = load(&cli.asset, scene)?;
+            let (head, scene) = load(asset, scene)?;
             println!("{:016x}", sinew_core::sim::fingerprint(head, &scene));
             Ok(())
         }
+        Cmd::Channels => {
+            let all: Vec<_> = body::channels()
+                .map(|(name, c)| {
+                    serde_json::json!({
+                        "name": name, "unit": c.unit, "rest": c.rest, "min": c.min, "max": c.max, "about": c.about
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&all)?);
+            Ok(())
+        }
         Cmd::Bench { scene } => {
-            let (head, scene) = load(&cli.asset, scene)?;
+            let (head, scene) = load(asset, scene)?;
             let mut sim = Sim::new(head, &scene.hair, Profile::LIVE);
             sim.preroll(&scene.controls(0.0));
             let ticks = (scene.duration / DT) as usize;
