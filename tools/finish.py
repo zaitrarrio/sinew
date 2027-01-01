@@ -2,7 +2,7 @@
 """Finish a Sinew scene with fastvideo-rs: H3 reference-to-video on a RunPod GPU.
 
 Sinew renders the performance as a short clip. H3 re-creates it as live action, using the
-clip as "Video 1" and, if given, a photograph as "Image 1" for the person's look.
+clip as "Video 1" and, if given, a photograph as "Picture 1" for the person's look.
 
     finish.py scenes/hello.json --prompt "..." --pod                      # rent a GPU, finish, delete it
     finish.py scenes/hello.json --prompt "..." --base https://HOST        # use a running fv-serve (key: FV_KEY)
@@ -11,7 +11,7 @@ clip as "Video 1" and, if given, a photograph as "Image 1" for the person's look
 --pod needs RUNPOD_API_KEY and FV_REPO, a checkout of zaitrarrio/fastvideo-rs, whose launcher
 enforces the price cap, the balance floor and a time limit. Standard library only.
 """
-import argparse, json, math, mimetypes, os, pathlib, subprocess, sys, time, urllib.error, urllib.request
+import argparse, dataclasses, json, math, mimetypes, os, pathlib, subprocess, sys, time, urllib.error, urllib.request
 
 FPS = 24  # H3's only frame rate
 MOTION = (832, 480)  # fastvideo-rs sizes reference video per frame, so keep the reference small
@@ -20,11 +20,57 @@ GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
 MAX_USD_PER_HOUR = 2.70
 MINUTES = 43  # with the hourly cap, at most $1.94 a run
 VOLUME = "bz0ofkfx45"  # fv-weights-h3-ltx-500, EU-RO-1: holds h3-base and h3-ref2va
-DIRECTION = (
-    "Live-action footage of a real person that re-creates the performance in Video 1. Video 1 is a 3D "
-    "animatic: follow its framing, camera move, head turns, gaze, blinks, facial expressions and their "
-    "exact timing, but none of its rendered look. ")
-LOOK = "The person is the one in Image 1, with the same face, hair and skin. "
+
+
+@dataclasses.dataclass(frozen=True)
+class Variant:
+    """One way of telling H3 what to take from Sinew."""
+    render: str  # the render pass sent as Video 1
+    photo: bool  # whether the look comes from a photograph, sent as Picture 1
+
+
+VARIANTS = {
+    "shaded": Variant("beauty", False),
+    "photo": Variant("beauty", True),
+    "normal": Variant("normal", False),
+    "normal-photo": Variant("normal", True),
+}
+CLIPS = {"beauty": "motion.mp4", "normal": "motion-normal.mp4"}
+SOURCES = {
+    "beauty": "a 3D previsualisation of the performance, acted by a computer-generated mannequin",
+    "normal": "a technical surface-normal pass of the performance, in which every colour is only a code for surface "
+              "direction and the blank eyes carry no gaze",
+}
+
+
+def direction(name, look):
+    """The prompt, in the section format H3 was trained on for references."""
+    variant = VARIANTS[name]
+    source = SOURCES[variant.render]
+    person = "the real person in <Picture 1>, with the same face, hair and skin" if variant.photo else "a real person"
+    identity = ("<Subject 1> (appears in [Shot 1]): fully_preserved - the identity, hair and skin come from <Picture 1>.\n"
+                if variant.photo else "")
+    return f"""subject_definitions:
+<Subject 1> is {person}, filmed by a camera: {look}
+<Subject 2> is the acting in <Video 1>: the head turns, gaze, blinks, facial expressions, mouth shapes and their timing.
+<Video 1> is {source}. It supplies the camera framing, camera movement and timing of the whole video.
+
+summary:
+[reference generation] The target video is live-action footage in which <Subject 1> gives the performance of <Subject 2>, with the framing and timing of <Video 1>. Nothing of the appearance of <Video 1> is used.
+
+retention_analysis:
+{identity}<Subject 2> (appears in [Shot 1]): attribute_transfer - every head turn, blink, expression and mouth shape is transferred to <Subject 1> at the same moment; the rendered figure's face, skin, hair, clothing, colours and lighting are not.
+<Video 1> (framing, camera movement and timing): partially_preserved - the shot size, head position, camera path and timing are kept; its rendered surfaces, colours and lighting are replaced.
+
+detailed_description:
+The target video is photorealistic live-action footage from a cinema camera. {look}
+[Shot 1] One continuous shot with the framing and slow camera movement of <Video 1>. <Subject 1> is a living human being: skin with pores, fine hairs, small blemishes and natural uneven colour, moist eyes with real reflections, individual strands of hair, and clothing of real woven fabric with visible texture. <Subject 1> performs <Subject 2> exactly in time with <Video 1>, turning the head, blinking, and moving the brows, cheeks, lips and jaw at the same moments and by the same amounts, while the skin folds and creases naturally around the eyes and mouth. The light falls on the face as it would on location, with soft shadows and gentle film grain. <Subject 1> does not speak.
+
+overall_soundscape:
+Quiet indoor room tone.
+
+non_diegetic_music:
+N/A"""
 
 
 class Failure(Exception):
@@ -73,6 +119,48 @@ def motion_frames(seconds, available):
     if frames > limit:
         frames = (limit - 5) // 17 * 17 + 5
     return frames if frames >= 2 * FPS else limit
+
+
+def chosen(names, photo):
+    """The variants to run, in the order asked for."""
+    names = list(dict.fromkeys(names)) or ["photo" if photo else "shaded"]
+    missing = [n for n in names if VARIANTS[n].photo and not photo]
+    if missing:
+        raise Failure(f"{', '.join(missing)} needs a photograph: pass --look")
+    return names
+
+
+def finish_takes(server, names, out, look, photo, seconds, resolution, tier, seed):
+    """Run each variant on `server`. One failure does not cost the others; each result is saved as it arrives."""
+    urls, failures = {}, []
+
+    def url(path):
+        if path not in urls:
+            urls[path] = server.upload(path)
+        return urls[path]
+
+    for name in names:
+        variant = VARIANTS[name]
+        target = out / ("final.mp4" if len(names) == 1 else f"final-{name}.mp4")
+        try:
+            request = {"prompt": direction(name, look), "duration": seconds, "resolution": resolution,
+                       "reference_video_urls": [url(out / CLIPS[variant.render])], "aspect_ratio": "16:9", "seed": seed}
+            if variant.photo:
+                request["reference_image_urls"] = [url(photo)]
+            began = time.monotonic()
+            result, video = server.generate(APPS[tier], request, 900)
+        except Failure as e:
+            failures.append(f"{name}: {e}")
+            print(f"variant {failures[-1]}", file=sys.stderr, flush=True)
+            continue
+        target.write_bytes(video)
+        record = {"variant": name, "tier": tier, "seconds_waited": round(time.monotonic() - began, 1),
+                  "seed": result.get("seed"), "timings": result.get("timings"), "prompt": request["prompt"],
+                  "duration": seconds, "resolution": resolution}
+        target.with_suffix(".json").write_text(json.dumps(record, indent=2))
+        print(f"wrote {target} after {record['seconds_waited']} s", flush=True)
+    if failures:
+        raise Failure("; ".join(failures))
 
 
 class Server:
@@ -154,7 +242,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("scene", type=pathlib.Path)
     p.add_argument("--prompt", default="", help="the look: person, wardrobe, light, lens, place")
-    p.add_argument("--look", type=pathlib.Path, help="photograph of the person, sent as Image 1")
+    p.add_argument("--look", type=pathlib.Path, help="photograph of the person, sent as Picture 1")
+    p.add_argument("--try", dest="variants", action="append", choices=VARIANTS, default=[],
+                   help="what H3 is given; repeat to compare several on one GPU")
     p.add_argument("--start", type=float, default=0, help="seconds into the scene")
     p.add_argument("--seconds", type=int, default=5, help="5 to 15")
     p.add_argument("--resolution", choices=["480P", "768P"], default="768P")
@@ -175,6 +265,7 @@ def main():
         p.error("--seconds must be from 5 to 15")
     if a.look and not a.look.is_file():
         p.error(f"{a.look} does not exist")
+    names = chosen(a.variants, a.look)
     out = a.out or pathlib.Path("out") / f"{a.scene.stem}-h3"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -183,28 +274,17 @@ def main():
     if left < 2:
         raise Failure("H3 needs at least 2 seconds of motion after --start")
     seconds = min(a.seconds, max(5, math.ceil(left)))
-    motion = out / "motion.mp4"
-    subprocess.run([a.sinew, "render", a.scene, "-o", motion, "--fps", str(FPS), "--quality", "live",
-                    "--width", str(MOTION[0]), "--height", str(MOTION[1]), "--start", str(round(a.start * FPS)),
-                    "--count", str(motion_frames(seconds, left))], check=True)
-    print(f"motion reference: {motion}")
+    for render in dict.fromkeys(VARIANTS[n].render for n in names):
+        motion = out / CLIPS[render]
+        subprocess.run([a.sinew, "render", a.scene, "-o", motion, "--fps", str(FPS), "--quality", "live",
+                        "--width", str(MOTION[0]), "--height", str(MOTION[1]), "--start", str(round(a.start * FPS)),
+                        "--count", str(motion_frames(seconds, left)), "--pass", render], check=True)
+        print(f"motion reference: {motion}", flush=True)
     if a.prepare_only:
         return
 
     def finish(server):
-        request = {"prompt": DIRECTION + (LOOK if a.look else "") + a.prompt, "duration": seconds,
-                   "reference_video_urls": [server.upload(motion)], "resolution": a.resolution,
-                   "aspect_ratio": "16:9", "seed": a.seed}
-        if a.look:
-            request["reference_image_urls"] = [server.upload(a.look)]
-        began = time.monotonic()
-        result, video = server.generate(APPS[a.tier], request, 3000)
-        (out / "final.mp4").write_bytes(video)
-        record = {"tier": a.tier, "seconds_waited": round(time.monotonic() - began, 1), "seed": result.get("seed"),
-                  "timings": result.get("timings"), "prompt": request["prompt"], "duration": seconds,
-                  "resolution": a.resolution}
-        (out / "final.json").write_text(json.dumps(record, indent=2))
-        print(f"wrote {out / 'final.mp4'} after {record['seconds_waited']} s")
+        finish_takes(server, names, out, a.prompt, a.look, seconds, a.resolution, a.tier, a.seed)
 
     if a.base:
         finish(Server(a.base, os.environ.get("FV_KEY", "")))

@@ -1,5 +1,5 @@
-"""Pod lifecycle of finish.py, with a stand-in for fastvideo-rs's launcher. Spends nothing."""
-import os, pathlib, stat, sys, tempfile, unittest
+"""finish.py with stand-ins for fastvideo-rs's launcher and server. Spends nothing."""
+import json, os, pathlib, re, stat, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -90,6 +90,94 @@ class MotionLengthTest(unittest.TestCase):
 
     def test_a_short_scene_stays_above_two_seconds(self):
         self.assertEqual(finish.motion_frames(5, 2.0), 48)
+
+
+class PromptTest(unittest.TestCase):
+    """The reference format of MiniMax's VIDEO_PROMPT_WRITING_GUIDE_ref_en.md."""
+
+    SECTIONS = ["subject_definitions", "summary", "retention_analysis", "detailed_description",
+                "overall_soundscape", "non_diegetic_music"]
+
+    def test_every_variant_has_the_guides_sections_in_order(self):
+        for name in finish.VARIANTS:
+            text = finish.direction(name, "A man in a knit sweater.")
+            self.assertEqual(re.findall(r"^(\w+):$", text, re.M), self.SECTIONS, name)
+            self.assertIn("A man in a knit sweater.", text)
+            self.assertIn("attribute_transfer", text)
+
+    def test_only_photo_variants_cite_the_picture(self):
+        for name, variant in finish.VARIANTS.items():
+            self.assertEqual("<Picture 1>" in finish.direction(name, "x"), variant.photo, name)
+
+    def test_the_normal_map_is_explained_as_a_code_not_a_look(self):
+        self.assertIn("surface direction", finish.direction("normal", "x"))
+        self.assertNotIn("surface direction", finish.direction("shaded", "x"))
+
+
+class FakeServer:
+    def __init__(self, fail=()):
+        self.fail, self.uploads, self.requests = fail, [], []
+
+    def upload(self, path):
+        self.uploads.append(path.name)
+        return f"https://files/{path.name}"
+
+    def generate(self, app, request, limit):
+        self.requests.append(request)
+        if len(self.requests) in self.fail:
+            raise finish.Failure("the model refused")
+        return {"seed": request["seed"], "timings": {}}, b"video%d" % len(self.requests)
+
+
+class TakesTest(unittest.TestCase):
+    """Several variants on one rented GPU."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = pathlib.Path(temp.name)
+        self.photo = self.out / "face.jpg"
+
+    def run_takes(self, server, names):
+        finish.finish_takes(server, names, self.out, "a man", self.photo, 5, "480P", "turbo", 7)
+
+    def test_each_variant_sends_its_own_references(self):
+        server = FakeServer()
+        self.run_takes(server, ["shaded", "photo", "normal"])
+        sent = [(r["reference_video_urls"], r.get("reference_image_urls")) for r in server.requests]
+        self.assertEqual(sent, [(["https://files/motion.mp4"], None),
+                                (["https://files/motion.mp4"], ["https://files/face.jpg"]),
+                                (["https://files/motion-normal.mp4"], None)])
+        self.assertEqual((self.out / "final-normal.mp4").read_bytes(), b"video3")
+        self.assertEqual(json.loads((self.out / "final-photo.json").read_text())["variant"], "photo")
+
+    def test_a_clip_is_uploaded_once(self):
+        server = FakeServer()
+        self.run_takes(server, ["shaded", "photo"])
+        self.assertEqual(server.uploads, ["motion.mp4", "face.jpg"])
+
+    def test_one_variant_writes_final_mp4(self):
+        self.run_takes(FakeServer(), ["shaded"])
+        self.assertTrue((self.out / "final.mp4").is_file())
+
+    def test_a_failed_variant_does_not_cost_the_others(self):
+        with self.assertRaisesRegex(finish.Failure, "shaded: the model refused"):
+            self.run_takes(FakeServer(fail=[1]), ["shaded", "normal"])
+        self.assertTrue((self.out / "final-normal.mp4").is_file())
+        self.assertFalse((self.out / "final-shaded.mp4").exists())
+
+
+class VariantChoiceTest(unittest.TestCase):
+    def test_a_photo_changes_the_default(self):
+        self.assertEqual(finish.chosen([], None), ["shaded"])
+        self.assertEqual(finish.chosen([], pathlib.Path("face.jpg")), ["photo"])
+
+    def test_a_photo_variant_needs_a_photo(self):
+        with self.assertRaisesRegex(finish.Failure, "--look"):
+            finish.chosen(["normal", "photo"], None)
+
+    def test_repeats_are_dropped(self):
+        self.assertEqual(finish.chosen(["normal", "shaded", "normal"], None), ["normal", "shaded"])
 
 
 class BudgetTest(unittest.TestCase):

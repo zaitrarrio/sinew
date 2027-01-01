@@ -10,7 +10,7 @@ The same repository already serves H3 Ref2VA, which accepts video references.
 
 ## Decision
 `tools/finish.py` renders the performance as a 24 fps clip and sends it to `fv-serve` as Video 1, with an
-optional photograph as Image 1, on `minimax/h3-turbo/reference-to-video`.
+optional photograph as Picture 1, on `minimax/h3-turbo/reference-to-video`.
 
 - The pod comes from fastvideo-rs's own `runpod-pod.sh`: RTX PRO 6000, EU weights volume, $2.70/hr cap
   (RunPod quoted $2.69 on 2026-12-27), balance floor, 43-minute limit: at most $1.94 a run. The script
@@ -35,3 +35,11 @@ optional photograph as Image 1, on `minimax/h3-turbo/reference-to-video`.
 - **The look did not change.** The output is a near copy of the render (about 29 dB PSNR): the same face, shirt,
   skin and light. The prompt's "none of its rendered look" and "knit sweater" had no effect.
 - Per-frame control is therefore not the next problem; separating performance from appearance is.
+
+## Separating performance from appearance (2027-01-01, not yet run on a GPU)
+- The prompt now follows MiniMax's reference-prompt format (`VIDEO_PROMPT_WRITING_GUIDE_ref_en.md`): `<Video 1>` is
+  framing and timing, the acting is an `attribute_transfer`, and the person is a separate subject.
+- `--try` picks what H3 is given and can be repeated, so one pod compares several: `shaded`, `photo` (shaded plus a
+  photograph), `normal` (the surface-normal pass, which has no skin, light or cloth to copy) and `normal-photo`.
+- The normal pass has blank eyes, so it cannot carry gaze. If `normal` wins, the guide pass needs irises.
+- A variant that fails does not stop the others, and each result is saved as it arrives.
