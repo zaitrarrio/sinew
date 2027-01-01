@@ -1,6 +1,6 @@
 # ADR-006: Finish video with H3 reference-to-video, through fastvideo-rs on RunPod
 
-**Status:** Accepted, not yet run on a GPU · **Date:** 2026-12-27 · Supersedes ADR-005
+**Status:** Accepted; first GPU run 2027-01-01 followed the motion but kept the 3D look · **Date:** 2026-12-27 · Supersedes ADR-005
 
 ## Context
 ADR-005 chose Wan2.1-Fun Control in upstream FastVideo. The target is now fastvideo-rs on RunPod. At commit
@@ -26,3 +26,12 @@ optional photograph as Image 1, on `minimax/h3-turbo/reference-to-video`.
 - fastvideo-rs was validated on a GPU with image references only. The first run here is also the first with video.
 - H3 returns audio. There is no speech to match, so replace the soundtrack.
 - If expressions drift, the next step is per-frame control: port the 48-channel Fun Control input to fastvideo-rs.
+
+## First GPU run (2027-01-01)
+`scenes/hello.json`, 480P, turbo, seed 7, video reference only. Pod 5 min 39 s, about $0.25; the job took 125 s.
+
+- **Motion carried over.** Face-tracked against the motion clip over 124 frames: correlation 0.999 for head turn,
+  smile and jaw, 0.975 for blinks, at a constant one-frame (42 ms) lead. Head turn is within 0.5 degrees on average.
+- **The look did not change.** The output is a near copy of the render (about 29 dB PSNR): the same face, shirt,
+  skin and light. The prompt's "none of its rendered look" and "knit sweater" had no effect.
+- Per-frame control is therefore not the next problem; separating performance from appearance is.
