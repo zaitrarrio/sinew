@@ -55,3 +55,17 @@ Correlation is at the best lag against the motion clip, one seed each.
 
 - The prompt format was the fix. `shaded` is the default and the same clip that came back as a 3D copy before.
 - `photo` is not usable: the shaded clip's own face and hair win over the picture.
+
+Third GPU run (2027-01-01): the photograph with hairless guides (`render --bare`), padded to the video's shape. 480P, turbo,
+seed 7, 7 min 56 s, about $0.36.
+
+| Variant | Head turn | Smile | Jaw | Blinks | Gaze | Look |
+|---|---|---|---|---|---|---|
+| `photo` | 0.996 | 0.999 | 0.993 | 0.974 | 0.948 | live action, framing right, but a different man with a full head of hair |
+| `normal-photo` | 0.998 | 0.999 | 0.985 | 0.949 | 0.335 | live action, bald like the guide, still a different man; gaze lost despite drawn irises |
+
+- The framing fault is fixed. The photograph's likeness is still not honoured, so the guide's hair was not the cause.
+- The photograph does reach the DiT: both runs denoise in 68 s against 62 s without one.
+- fastvideo-rs lays out a video reference's text differently from h3-rs, which follows FastVideo. It writes every
+  timestamp, then one vision block for the whole clip (`h3/presentation.rs`); h3-rs writes each timestamp before its own
+  block (`h3-text/src/present.rs`). This is a defect, but not yet shown to be why the likeness is lost.

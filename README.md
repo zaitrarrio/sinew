@@ -47,7 +47,8 @@ task finish PROMPT="Photograph of a young man in a dark knit sweater, warm side 
 
 It renders first, shows the maximum cost, asks, rents one RTX PRO 6000, writes `out/hello-h3/final.mp4` and
 deletes the pod. `--try shaded --try normal` compares guides on one pod and writes `final-<name>.mp4` for each.
-`--resolution 480P` is the cheap first try. To use a server that is already running, call
+The performance
+carries over, but `--look` does not give the person's likeness yet (see the ADR). `--resolution 480P` is the cheap first try. To use a server that is already running, call
 `tools/finish.py` with `--base`. See [ADR-006](docs/decisions/ADR-006-h3-runpod.md).
 
 ## Live control
