@@ -1,5 +1,5 @@
 """finish.py with stand-ins for fastvideo-rs's launcher and server. Spends nothing."""
-import json, os, pathlib, re, stat, sys, tempfile, unittest
+import json, os, pathlib, re, stat, struct, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -114,6 +114,11 @@ class PromptTest(unittest.TestCase):
         self.assertNotIn("strands of hair", finish.direction("photo", "x"))
         self.assertIn("strands of hair", finish.direction("shaded", "x"))
 
+    def test_a_photo_gives_the_person_and_not_the_framing(self):
+        for name in ("photo", "normal-photo"):
+            self.assertIn("Picture 1> is a portrait for likeness only", finish.direction(name, "x"))
+            self.assertIn("hairless", finish.direction(name, "x"))
+
     def test_the_normal_map_is_explained_as_a_code_not_a_look(self):
         self.assertIn("surface direction", finish.direction("normal", "x"))
         self.assertNotIn("surface direction", finish.direction("shaded", "x"))
@@ -141,7 +146,7 @@ class TakesTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.out = pathlib.Path(temp.name)
-        self.photo = self.out / "face.jpg"
+        self.photo = self.out / "look.png"
 
     def run_takes(self, server, names):
         finish.finish_takes(server, names, self.out, "a man", self.photo, 5, "480P", "turbo", 7)
@@ -151,15 +156,15 @@ class TakesTest(unittest.TestCase):
         self.run_takes(server, ["shaded", "photo", "normal"])
         sent = [(r["reference_video_urls"], r.get("reference_image_urls")) for r in server.requests]
         self.assertEqual(sent, [(["https://files/motion.mp4"], None),
-                                (["https://files/motion.mp4"], ["https://files/face.jpg"]),
+                                (["https://files/motion-bare.mp4"], ["https://files/look.png"]),
                                 (["https://files/motion-normal.mp4"], None)])
         self.assertEqual((self.out / "final-normal.mp4").read_bytes(), b"video3")
         self.assertEqual(json.loads((self.out / "final-photo.json").read_text())["variant"], "photo")
 
     def test_a_clip_is_uploaded_once(self):
         server = FakeServer()
-        self.run_takes(server, ["shaded", "photo"])
-        self.assertEqual(server.uploads, ["motion.mp4", "face.jpg"])
+        self.run_takes(server, ["photo", "normal-photo"])
+        self.assertEqual(server.uploads, ["motion-bare.mp4", "look.png", "motion-normal-bare.mp4"])
 
     def test_one_variant_writes_final_mp4(self):
         self.run_takes(FakeServer(), ["shaded"])
@@ -170,6 +175,23 @@ class TakesTest(unittest.TestCase):
             self.run_takes(FakeServer(fail=[1]), ["shaded", "normal"])
         self.assertTrue((self.out / "final-normal.mp4").is_file())
         self.assertFalse((self.out / "final-shaded.mp4").exists())
+
+
+class GuideTest(unittest.TestCase):
+    def test_a_photo_is_never_paired_with_sinews_own_hair(self):
+        for name, variant in finish.VARIANTS.items():
+            self.assertEqual("--bare" in variant.render_args, variant.photo, name)
+        self.assertEqual(len({v.clip for v in finish.VARIANTS.values()}), len(finish.VARIANTS))
+
+    def test_a_portrait_is_padded_to_the_shape_of_the_video(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for size in ("300x300", "301x777", "900x200"):
+                photo, padded = pathlib.Path(temp, "in.png"), pathlib.Path(temp, "out.png")
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=s={size}",
+                                "-frames:v", "1", photo], check=True)
+                finish.widen(photo, padded)
+                header = padded.read_bytes()
+                self.assertEqual(struct.unpack(">II", header[16:24]), finish.LOOK_SIZE, size)
 
 
 class VariantChoiceTest(unittest.TestCase):

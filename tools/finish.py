@@ -28,6 +28,15 @@ class Variant:
     render: str  # the render pass sent as Video 1
     photo: bool  # whether the look comes from a photograph, sent as Picture 1
 
+    # H3 follows the hair and brows it sees over a photograph's, so those guides leave them out.
+    @property
+    def clip(self):
+        return "motion" + ("-normal" if self.render == "normal" else "") + ("-bare" if self.photo else "") + ".mp4"
+
+    @property
+    def render_args(self):
+        return ["--pass", self.render] + (["--bare"] if self.photo else [])
+
 
 VARIANTS = {
     "shaded": Variant("beauty", False),
@@ -35,11 +44,11 @@ VARIANTS = {
     "normal": Variant("normal", False),
     "normal-photo": Variant("normal", True),
 }
-CLIPS = {"beauty": "motion.mp4", "normal": "motion-normal.mp4"}
+LOOK_SIZE = (1344, 768)
 SOURCES = {
     "beauty": "a 3D previsualisation of the performance, acted by a computer-generated mannequin",
     "normal": "a technical surface-normal pass of the performance, in which every colour is only a code for surface "
-              "direction and the blank eyes carry no gaze",
+              "direction and the black discs in the eyes are the irises, which show the gaze",
 }
 
 
@@ -49,12 +58,15 @@ def direction(name, look):
     source = SOURCES[variant.render]
     person = "the real person in <Picture 1>, with the same face, hair and skin" if variant.photo else "a real person"
     hair = "hair or bare scalp exactly as in <Picture 1>" if variant.photo else "individual strands of hair"
+    bare = " The figure is deliberately hairless and browless: that is a gap to fill, not a look." if variant.photo else ""
+    portrait = ("<Picture 1> is a portrait for likeness only. Its crop, pose, expression, clothing and background are "
+                "not used.\n" if variant.photo else "")
     identity = ("<Subject 1> (appears in [Shot 1]): fully_preserved - the identity, hair and skin come from <Picture 1>.\n"
                 if variant.photo else "")
     return f"""subject_definitions:
 <Subject 1> is {person}, filmed by a camera: {look}
 <Subject 2> is the acting in <Video 1>: the head turns, gaze, blinks, facial expressions, mouth shapes and their timing.
-<Video 1> is {source}. It supplies the camera framing, camera movement and timing of the whole video.
+{portrait}<Video 1> is {source}.{bare} It supplies the camera framing, camera movement and timing of the whole video.
 
 summary:
 [reference generation] The target video is live-action footage in which <Subject 1> gives the performance of <Subject 2>, with the framing and timing of <Video 1>. Nothing of the appearance of <Video 1> is used.
@@ -145,7 +157,7 @@ def finish_takes(server, names, out, look, photo, seconds, resolution, tier, see
         target = out / ("final.mp4" if len(names) == 1 else f"final-{name}.mp4")
         try:
             request = {"prompt": direction(name, look), "duration": seconds, "resolution": resolution,
-                       "reference_video_urls": [url(out / CLIPS[variant.render])], "aspect_ratio": "16:9", "seed": seed}
+                       "reference_video_urls": [url(out / variant.clip)], "aspect_ratio": "16:9", "seed": seed}
             if variant.photo:
                 request["reference_image_urls"] = [url(photo)]
             began = time.monotonic()
@@ -162,6 +174,24 @@ def finish_takes(server, names, out, look, photo, seconds, resolution, tier, see
         print(f"wrote {target} after {record['seconds_waited']} s", flush=True)
     if failures:
         raise Failure("; ".join(failures))
+
+
+def widen(photo, target):
+    """Extend a portrait to the video's shape. A tight crop pulls H3's framing in."""
+    (w, h), head = LOOK_SIZE, round(LOOK_SIZE[1] * 0.75 / 2) * 2
+    source = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                             "-of", "csv=p=0", photo], check=True, capture_output=True, text=True).stdout
+    pw, ph = (int(x) for x in source.strip().strip(",").split(","))
+    fit = min(w / pw, head / ph)
+    iw, ih = (max(2, round(x * fit / 2) * 2) for x in (pw, ph))
+    left, top = (w - iw) // 2, h - ih
+    if 2 * top > h:  # ffmpeg extends an edge by at most half the picture
+        top //= 2
+    graph = (f"scale={iw}:{ih},setsar=1,split[a][b];"
+             f"[a]pad={w}:{h}:{left}:{top},format=gbrp,fillborders=left={left}:right={w - iw - left}:top={top}:"
+             f"bottom={h - ih - top}:mode=smear,"
+             f"gblur=sigma=24[back];[back][b]overlay={left}:{top}")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", photo, "-vf", graph, "-frames:v", "1", target], check=True)
 
 
 class Server:
@@ -275,17 +305,20 @@ def main():
     if left < 2:
         raise Failure("H3 needs at least 2 seconds of motion after --start")
     seconds = min(a.seconds, max(5, math.ceil(left)))
-    for render in dict.fromkeys(VARIANTS[n].render for n in names):
-        motion = out / CLIPS[render]
+    for variant in {VARIANTS[n].clip: VARIANTS[n] for n in names}.values():
+        motion = out / variant.clip
         subprocess.run([a.sinew, "render", a.scene, "-o", motion, "--fps", str(FPS), "--quality", "live",
                         "--width", str(MOTION[0]), "--height", str(MOTION[1]), "--start", str(round(a.start * FPS)),
-                        "--count", str(motion_frames(seconds, left)), "--pass", render], check=True)
+                        "--count", str(motion_frames(seconds, left)), *variant.render_args], check=True)
         print(f"motion reference: {motion}", flush=True)
+    look = out / "look.png"
+    if any(VARIANTS[n].photo for n in names):
+        widen(a.look, look)
     if a.prepare_only:
         return
 
     def finish(server):
-        finish_takes(server, names, out, a.prompt, a.look, seconds, a.resolution, a.tier, a.seed)
+        finish_takes(server, names, out, a.prompt, look, seconds, a.resolution, a.tier, a.seed)
 
     if a.base:
         finish(Server(a.base, os.environ.get("FV_KEY", "")))

@@ -79,8 +79,14 @@ impl Avatar {
         config.format = config.format.remove_srgb_suffix();
         surface.configure(&device, &config);
         let live = Live::new(head.clone(), &scene.hair);
-        let options =
-            Options { width, height, supersample: 1, shadow_size: 2048, hair_color: scene.hair.color };
+        let options = Options {
+            width,
+            height,
+            supersample: 1,
+            shadow_size: 2048,
+            hair_color: scene.hair.color,
+            bare: false,
+        };
         let renderer = Renderer::new(&device, &queue, config.format, &head, live.hair(), options);
         let camera = Camera { orbit: 0.0, elevation: 0.0, distance: 68.0 };
         Ok(Avatar {
