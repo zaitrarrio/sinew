@@ -113,6 +113,9 @@ pub fn activate(current: f32, target: f32, dt: f32) -> f32 {
 pub struct Map {
     links: Vec<(usize, usize, f32)>,
     lids: [(usize, usize); 2],
+    jaw: usize,
+    /// Shapes that bring the lips together over an open jaw.
+    closing: [usize; 4],
 }
 
 impl Map {
@@ -137,7 +140,8 @@ impl Map {
         }
         let lids =
             ["L", "R"].map(|s| (find(&format!("upperLidRaiser_{s}")), find(&format!("eyesClosed_{s}"))));
-        Map { links, lids }
+        let closing = ["LB", "LT", "RB", "RT"].map(|q| find(&format!("lipsToward_{q}")));
+        Map { links, lids, jaw: find("jawDrop"), closing }
     }
 
     pub fn weights(&self, a: &Activations) -> [f32; SHAPES] {
@@ -150,6 +154,10 @@ impl Map {
         }
         for (raise, shut) in self.lids {
             w[raise] *= 1.0 - w[shut];
+        }
+        // These shapes undo the jaw's opening. Any further and the lower lip passes through the upper.
+        for i in self.closing {
+            w[i] = w[i].min(w[self.jaw]);
         }
         w
     }

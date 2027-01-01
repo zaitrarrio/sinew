@@ -1,5 +1,6 @@
 target/
 node_modules/
+__pycache__/
 dist/
 web/src/pkg/
 web/public/data/

@@ -36,6 +36,36 @@ A scene is JSON: keys are `[seconds, value]`, eased between. See [scenes/hello.j
 
 `task proxies` writes depth, normal and part-ID videos to guide a video model.
 
+## Directing a performance
+
+Writing keys by hand is slow. A *take* is a short Python program that says what happens, and `tools/perform.py`
+compiles it into a scene with speech, lip-sync, expressions, gaze, blinks and breath.
+
+```python
+from perform import Take
+
+def take(voice):
+    t = Take(voice, seed=11)
+    t.look(-15, -6).feel("thinking").hold(0.7)
+    t.look(0, 0).feel("warm").say("*Nobody* wrote this smile.")
+    return t.feel("joy").hold(1)
+```
+
+```sh
+task voice                          # once: downloads the Kokoro voice. Needs espeak-ng installed
+task perform TAKE=takes/smile.py    # out/smile.mp4, with sound
+```
+
+- `say` speaks and takes as long as the line does. Stars mark stressed words. `hold` waits.
+- `feel` takes neutral, warm, joy, wry, sad, anger, fear, surprise, disgust or thinking, and an amount.
+- `look`, `head` and `camera` are in degrees. They start at once and overlap whatever comes next.
+- The same take, voice and seed give the same scene on the same machine.
+- A take runs as a program, so only run takes you trust.
+
+`-- --voice kokoro:af_heart` picks the other voice; `-- --voice espeak` needs no download. The scene in `out/` is an
+ordinary one, so `proxies` and `finish` accept it. H3 makes its own sound, so put the take's WAV back on a finished
+clip. See [ADR-007](docs/decisions/ADR-007-performance-compiler.md).
+
 ## Live-action output with fastvideo-rs
 
 Sinew renders the performance; H3 reference-to-video re-creates it as live action on a RunPod GPU.
@@ -73,7 +103,8 @@ Over the WebSocket at `/stream`, send `{"type":"hello","token":"..."}` first, th
 | `crates/stream` | WebSocket server and encoder |
 | `crates/web`, `web` | WASM bindings and the TypeScript client |
 | `tools/convert.py` | Builds the head asset from MHR |
-| `docs` | Decisions and the [test plan](docs/TDD-001-head-slice.md) |
+| `tools/perform.py`, `tools/voice.py`, `takes` | Performance compiler, its voices and example takes |
+| `docs` | Decisions and the test plans ([head](docs/TDD-001-head-slice.md), [performance](docs/TDD-002-performance.md)) |
 
 ## Known limits
 
@@ -81,4 +112,5 @@ Over the WebSocket at `/stream`, send `{"type":"hello","token":"..."}` first, th
 - Muscle gains were set by eye, not fitted to captured faces.
 - Hair strands collide with the head but not with each other, and do not store twist.
 - The browser version needs WebGPU. The server version needs WebCodecs and a low-loss network.
-- Lip-sync and face tracking are not included; both would feed the live control patch.
+- Lip-sync is for rendered takes, in English, without a tongue. Live avatars have no lip-sync or face tracking yet;
+  both would feed the live control patch.
