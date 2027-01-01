@@ -123,6 +123,20 @@ class PromptTest(unittest.TestCase):
         self.assertIn("surface direction", finish.direction("normal", "x"))
         self.assertNotIn("surface direction", finish.direction("shaded", "x"))
 
+    def test_speech_is_quoted_and_its_sound_reused(self):
+        line = "<Subject 1> (S1) whispers, <d>[English] Nobody wrote this smile.</d>"
+        for name in finish.VARIANTS:
+            text = finish.direction(name, "x", line)
+            self.assertEqual(re.findall(r"^(\w+):$", text, re.M), self.SECTIONS, name)
+            shot = text.split("detailed_description:")[1].split("overall_soundscape:")[0]
+            self.assertIn(line, shot)
+            self.assertNotIn("does not speak", text)
+            self.assertIn("[reference generation + audio reuse]", text)
+            self.assertIn("<Audio 1>: fully_copy - ", text)
+        silent = finish.direction("shaded", "x")
+        self.assertIn("does not speak", silent)
+        self.assertNotIn("Audio", silent)
+
 
 class FakeServer:
     def __init__(self, fail=()):
@@ -169,6 +183,30 @@ class TakesTest(unittest.TestCase):
     def test_one_variant_writes_final_mp4(self):
         self.run_takes(FakeServer(), ["shaded"])
         self.assertTrue((self.out / "final.mp4").is_file())
+
+    def test_the_result_carries_the_takes_sound_and_keeps_h3s_beside_it(self):
+        tone = lambda hz, path, *more: subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"sine={hz}:d=1", *more, path], check=True)
+        video, sound = self.out / "v.mp4", self.out / "s.wav"
+        tone(300, video, "-f", "lavfi", "-i", "testsrc=s=64x64:r=24:d=2")
+        tone(3000, sound)
+        server = FakeServer()
+        server.generate = lambda app, request, limit: (server.requests.append(request) or {}, video.read_bytes())
+        finish.finish_takes(server, ["shaded"], self.out, "a man", None, 5, "480P", "turbo", 7, sound, "<d>hello</d>")
+        self.assertIn("<d>hello</d>", server.requests[0]["prompt"])
+        self.assertEqual((self.out / "final-h3.mp4").read_bytes(), video.read_bytes())
+
+        def crossings(path):
+            pcm = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", path, "-t", "0.9", "-f", "s16le", "-ac", "1",
+                                  "-ar", "16000", "-"], check=True, capture_output=True).stdout
+            samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+            return sum(a < 0 <= b for a, b in zip(samples, samples[1:])) / (len(samples) / 16000)
+
+        self.assertAlmostEqual(crossings(self.out / "final.mp4"), 3000, delta=150)
+        frames = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v", "-show_entries",
+                                 "stream=nb_read_packets", "-of", "csv=p=0", self.out / "final.mp4"],
+                                check=True, capture_output=True, text=True).stdout
+        self.assertEqual(int(frames.strip().strip(",")), 48)
 
     def test_a_failed_variant_does_not_cost_the_others(self):
         with self.assertRaisesRegex(finish.Failure, "shaded: the model refused"):

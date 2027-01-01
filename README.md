@@ -63,8 +63,27 @@ task perform TAKE=takes/smile.py    # out/smile.mp4, with sound
 - A take runs as a program, so only run takes you trust.
 
 `-- --voice kokoro:af_heart` picks the other voice; `-- --voice espeak` needs no download. The scene in `out/` is an
-ordinary one, so `proxies` and `finish` accept it. H3 makes its own sound, so put the take's WAV back on a finished
-clip. See [ADR-007](docs/decisions/ADR-007-performance-compiler.md).
+ordinary one, so `proxies` and `finish` accept it. See [ADR-007](docs/decisions/ADR-007-performance-compiler.md).
+
+### Recorded lines
+
+Kokoro reads; it does not act. An actor, or a voice model that takes direction, can supply the lines instead:
+
+```python
+t.feel("anger").say("The *hard* part was never the *face*!", effort=1.5,
+                    direct="A sudden outburst of anger and grief. He shouts, his voice cracking with pain.")
+t.feel("sad", 1.6).say("[Sigh] It was *meaning* it.", effort=0.9, direct="Utterly broken, a trembling whisper.")
+```
+
+```sh
+task voice -- --align                                # once: also downloads the model that times recordings
+python3 tools/perform.py takes/drama.py --script     # every line with its direction, as JSON
+task perform TAKE=takes/drama.py -- --voice recorded:lines    # lines/1.wav, lines/2.wav, ... in order
+```
+
+Recordings are 16-bit mono WAVs, one a line. A sound in brackets is for whoever records the line; sighs and laughs
+are found in the recording and open the mouth. `effort` opens it further for a shout. Use only voices you may use.
+See [ADR-008](docs/decisions/ADR-008-recorded-lines.md).
 
 ## Live-action output with fastvideo-rs
 

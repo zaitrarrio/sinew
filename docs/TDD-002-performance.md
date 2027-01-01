@@ -13,10 +13,12 @@ Pairs with ADR-007. Tests are written before the code they cover.
 | P7 | Kokoro's phonemes match its sound | lag between predicted and heard sibilants, on two voices | 20 ms |
 | P8 | Mistakes are reported | unknown feeling, unmatched star, missing voice files | named in the message |
 | P9 | Lips never pass through each other | rim gap with `orbicularis_oris_closing` at every jaw opening (Rust, T2) | no smaller than at rest, less 1 mm |
+| P10 | Phonemes are found in a recording | start times in another voice's lines, whose true times are known | half within 25 ms, 90% within a video frame (42 ms) |
 
 P1 and P2 measure the muscles after Sinew's own response time, not the keys: a muscle needs 50 ms to let go, so keys
 that look closed can leave the lips apart.
 
-P1 to P6 and P8 use a stand-in voice and need nothing installed. P7 is skipped without `task voice`.
+P1 to P6 and P8 use a stand-in voice and need nothing installed. P7 and P10 are skipped without
+`task voice -- --align`.
 
-Out of scope: tongue, other languages, recorded actors, live speech.
+Out of scope: tongue, other languages, live speech.

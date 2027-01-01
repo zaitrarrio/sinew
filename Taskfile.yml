@@ -47,7 +47,7 @@ tasks:
       - pnpm --dir web typecheck
 
   test:
-    desc: Run unit and acceptance tests (T1 to T9, P1 to P9)
+    desc: Run unit and acceptance tests (T1 to T9, P1 to P10)
     deps: [wasm, native]
     cmds:
       - cargo test --workspace --locked
@@ -105,11 +105,11 @@ tasks:
       - target/release/sinew render {{.SCENE}} -o out/{{base .SCENE | trimSuffix ".json"}}.mp4 {{.CLI_ARGS}}
 
   voice:
-    desc: Download the Kokoro voice for `task perform`, 330 MB (needs espeak-ng)
+    desc: Download the Kokoro voice for `task perform`, 330 MB, and with -- --align what recorded lines need, 318 MB (needs espeak-ng)
     cmds:
       - python3 -m venv .cache/voice
       - .cache/voice/bin/pip install -q numpy==2.6.0 onnxruntime==1.32.0
-      - .cache/voice/bin/python tools/voice.py
+      - .cache/voice/bin/python tools/voice.py {{.CLI_ARGS}}
 
   perform:
     desc: Turn a take into a talking video - task perform TAKE=takes/smile.py (run `task voice` first)
