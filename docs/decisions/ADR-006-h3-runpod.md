@@ -82,4 +82,6 @@ the two differ by more than that fix. 10 min 40 s, about $0.48.
 - The likeness was lost in fastvideo-rs, not in H3: its image encoder scrambled every reference picture. The video
   timestamps found after the third run were one of five defects there.
 - Gaze is the weakest signal. `photo` fell from 0.948 to 0.814 and `normal-photo` rose from 0.335 to 0.823.
-- Until PR 311 is in the stable image, `--look` needs `FV_SERVE_IMAGE` set to an image that has it.
+- PR 311 is in fastvideo-rs images from `tools-v0.1.112` on. `tools/finish.py` sets no image, and the launcher then
+  boots `:cuda`, the newest `main` build (not `stable`), so `--look` needs no `FV_SERVE_IMAGE`. That build has not
+  been run on a GPU; the fourth run used one from the PR's branch.

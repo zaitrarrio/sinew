@@ -48,7 +48,8 @@ task finish PROMPT="Photograph of a young man in a dark knit sweater, warm side 
 It renders first, shows the maximum cost, asks, rents one RTX PRO 6000, writes `out/hello-h3/final.mp4` and
 deletes the pod. `--try shaded --try normal` compares guides on one pod and writes `final-<name>.mp4` for each.
 `--look` gives the
-person's likeness only with a fastvideo-rs image that has its PR 311; until the stable one does, set `FV_SERVE_IMAGE` (see the ADR). `--resolution 480P` is the cheap first try. To use a server that is already running, call
+person's likeness with fastvideo-rs images from `tools-v0.1.112` (2027-01-01) on; the launcher takes the newest build
+unless `FV_SERVE_IMAGE` pins one. `--resolution 480P` is the cheap first try. To use a server that is already running, call
 `tools/finish.py` with `--base`. See [ADR-006](docs/decisions/ADR-006-h3-runpod.md).
 
 ## Live control
