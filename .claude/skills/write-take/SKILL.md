@@ -65,7 +65,11 @@ python3 tools/audition.py takes/NAME_*.py -o out/NAME --reader READER --readings
 ```
 
 Look at `sheet.png`: one row a take, one picture a beat. Cover the titles. If you cannot tell two rows apart, or a face does
-not show its beat, rewrite that take. `NAME.txt` has the score with the real timing. You cannot hear the voice, so never say
-how it sounds; ask the person to listen. They choose the take, and `--pick TAKE:LINE=READING` changes a reading.
+not show its beat, rewrite that take. `NAME.txt` has the score with the real timing.
+
+The tool keeps the clearest reading, which may not be the one that follows the direction. It prints the length, loudness
+and pitch of each: a numb line wants a low and narrow pitch, a whisper the lowest dB, an outburst the widest range. Change
+a reading with `--pick TAKE:LINE=READING`. You cannot hear the voice, so never say how it sounds. Ask the person to
+listen, and let them choose the take.
 
 Render in full quality, or with `task finish`, only what they chose. `finish` costs money: ask first.
