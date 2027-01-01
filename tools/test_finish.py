@@ -1,5 +1,6 @@
 """finish.py with stand-ins for fastvideo-rs's launcher and server. Spends nothing."""
-import json, os, pathlib, re, stat, struct, subprocess, sys, tempfile, unittest
+import array, io, json, math, os, pathlib, random, re, stat, struct, subprocess, sys, tempfile, unittest, wave
+from contextlib import redirect_stdout
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -183,6 +184,43 @@ class TakesTest(unittest.TestCase):
     def test_one_variant_writes_final_mp4(self):
         self.run_takes(FakeServer(), ["shaded"])
         self.assertTrue((self.out / "final.mp4").is_file())
+
+    def test_phrases_move_to_where_h3_speaks_them(self):
+        """H3 kept the first phrase in place and held a pause of 0.9 s more before the second."""
+        rate, noise = 16_000, random.Random(5)
+        phrase = lambda n: [round(9000 * abs(math.sin(i / rate * math.tau * n)) * noise.uniform(-1, 1))
+                            for i in range(round(0.8 * rate))]
+        one, two, quiet = phrase(2.2), phrase(3.7), lambda s: [0] * round(s * rate)
+
+        def write(name, values):
+            with wave.open(str(self.out / name), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(array.array("h", values).tobytes())
+            return self.out / name
+
+        take = write("take.wav", quiet(0.5) + one + quiet(0.5) + two + quiet(1.5))
+        again = [round(x * 0.5 + noise.gauss(0, 60)) for x in quiet(0.5) + one + quiet(1.4) + two + quiet(0.6)]
+        shifts = finish.retime(take, write("h3.wav", again), self.out / "fitted.wav")
+        self.assertAlmostEqual(shifts[0], 0.0, delta=0.011)
+        self.assertAlmostEqual(shifts[1], 0.9, delta=0.011)
+        for (*_, moved, like), shift in zip(finish.placed(take, self.out / "fitted.wav"), shifts):
+            self.assertGreater(like, 0.95)
+            self.assertAlmostEqual(moved, shift - 1 / 24, delta=0.006)  # the picture runs a frame early
+        sound = finish.samples(self.out / "fitted.wav", rate)
+        loud = lambda a, b: max(abs(x) for x in sound[round(a * rate):round(b * rate)])
+        self.assertGreater(loud(0.6, 1.2), 4000)
+        self.assertLess(loud(1.4, 2.6), 50)
+        self.assertGreater(loud(2.8, 3.4), 4000)
+
+        with redirect_stdout(io.StringIO()) as said:  # H3 stayed silent
+            self.assertEqual(finish.retime(take, write("h3.wav", quiet(4)), self.out / "same.wav"), [0.0])
+        self.assertIn("did not speak", said.getvalue())
+        babble = [round(4000 * abs(math.sin(i / rate * math.tau * 1.3) * math.sin(i / rate * 9)) * noise.uniform(-1, 1))
+                  for i in range(4 * rate)]
+        with redirect_stdout(io.StringIO()):  # or made some other sound
+            self.assertEqual(finish.retime(take, write("h3.wav", babble), self.out / "same.wav"), [0.0])
 
     def test_the_result_carries_the_takes_sound_and_keeps_h3s_beside_it(self):
         tone = lambda hz, path, *more: subprocess.run(

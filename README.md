@@ -81,6 +81,13 @@ python3 tools/perform.py takes/drama.py --script     # every line with its direc
 task perform TAKE=takes/drama.py -- --voice recorded:lines    # lines/1.wav, lines/2.wav, ... in order
 ```
 
+For live action, give `finish` the sound and the words too. H3 speaks them again, and the recording is fitted to its lips:
+
+```sh
+task finish SCENE=out/drama.json PROMPT="A man of thirty alone in a dark room" -- --seconds 12 --sound out/drama.wav \
+  --speech "<Subject 1> (S1) whispers, hurt, <d>[English] Nobody wrote this smile.</d> He cries out, <d>[English] ...</d>"
+```
+
 Recordings are 16-bit mono WAVs, one a line. A sound in brackets is for whoever records the line; sighs and laughs
 are found in the recording and open the mouth. `effort` opens it further for a shout. Use only voices you may use.
 See [ADR-008](docs/decisions/ADR-008-recorded-lines.md).

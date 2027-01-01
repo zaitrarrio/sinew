@@ -16,9 +16,11 @@ A take that speaks also needs its sound and its words, in MiniMax's format for d
 --pod needs RUNPOD_API_KEY and FV_REPO, a checkout of zaitrarrio/fastvideo-rs, whose launcher
 enforces the price cap, the balance floor and a time limit. Standard library only.
 """
-import argparse, dataclasses, json, math, mimetypes, os, pathlib, subprocess, sys, time, urllib.error, urllib.request
+import argparse, array, dataclasses, json, math, mimetypes, os, pathlib, subprocess, sys, time, wave
+import urllib.error, urllib.request
 
 FPS = 24  # H3's only frame rate
+LEAD = 1 / FPS  # seconds by which H3's picture runs ahead of the clip it follows; measured, see ADR-006
 MOTION = (832, 480)  # fastvideo-rs sizes reference video per frame, so keep the reference small
 APPS = {"turbo": "minimax/h3-turbo", "max": "minimax/h3-max"}
 GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
@@ -163,10 +165,81 @@ def with_sound(video, sound, target):
                     "-c:v", "copy", "-af", "apad", "-c:a", "aac", "-b:a", "192k", "-shortest", target], check=True)
 
 
+def samples(path, rate):
+    """A file's sound as 16-bit mono."""
+    return array.array("h", subprocess.run(["ffmpeg", "-loglevel", "error", "-i", path, "-vn", "-f", "s16le", "-ac", "1",
+                                            "-ar", str(rate), "-"], check=True, capture_output=True).stdout)
+
+
+def likeness(a, b):
+    """Correlation of two equally long stretches, 0 when either is flat."""
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    a, b = [x - ma for x in a], [x - mb for x in b]
+    scale = math.sqrt(sum(x * x for x in a) * sum(x * x for x in b))
+    return sum(x * y for x, y in zip(a, b)) / scale if scale else 0.0
+
+
+def placed(sound, heard, reach=2.0):
+    """Where each phrase of a take's sound is spoken in H3's: (start, end, shift, likeness), in seconds.
+
+    H3 repeats the voice closely but may pause longer before a phrase. Phrases are parted by 0.15 s of silence and
+    compared by loudness.
+    """
+    tick = 0.005
+    block = round(16_000 * tick)
+    loud = lambda path: [math.sqrt(sum(x * x for x in s[i:i + block]) / block) for s in [samples(path, 16_000)]
+                         for i in range(0, len(s) - block + 1, block)]
+    take, theirs = loud(sound), loud(heard)
+    limit, phrases = max(take, default=0) * 0.03, []
+    for i in (i for i, x in enumerate(take) if x > limit):
+        if phrases and i - phrases[-1][1] <= 0.15 / tick:
+            phrases[-1][1] = i + 1
+        else:
+            phrases.append([i, i + 1])
+    steps, out = round(reach / tick), []
+    theirs = [0.0] * steps + theirs + [0.0] * (steps + len(take))
+    for a, b in phrases:
+        if (b - a) * tick < 0.1:
+            continue
+        first, last = max(0, a - 10), min(len(take), b + 10)
+        fit = lambda k: likeness(take[first:last], theirs[steps + first + k:steps + last + k])
+        best = max(range(-steps, steps + 1), key=lambda k: (round(fit(k), 3), -abs(k)))
+        out.append((first * tick, last * tick, best * tick, fit(best)))
+    return out
+
+
+def retime(sound, heard, target):
+    """Write `sound` with each phrase moved to where H3's lips say it. Returns the shifts from its timing, in seconds."""
+    rate, phrases = 48_000, placed(sound, heard)
+    # On GPU runs, phrases H3 spoke scored 0.83 to 0.99, and unrelated sound up to 0.76 by chance.
+    if not phrases or sum(like > 0.9 for *_, like in phrases) < len(phrases) / 2:
+        print("H3 did not speak this take's lines, so its sound keeps its own timing", flush=True)
+        phrases = [(0.0, math.inf, 0.0, 1.0)]
+    take, before = samples(sound, rate), 0.0
+    out, shifts = array.array("h", bytes(2 * (len(take) + 2 * rate))), []
+    for start, end, shift, like in phrases:
+        shift = shift if like > 0.8 else before  # no clear match: stay with the phrase before
+        before = shift
+        shifts.append(round(shift, 3))
+        a, b = round(start * rate), min(len(take), round(min(end, len(take)) * rate))
+        fade, move = rate // 200, round((shift - LEAD) * rate)
+        for i in range(a, b):
+            if 0 <= i + move < len(out):
+                edge = min(1.0, (i - a + 1) / fade, (b - i) / fade)
+                out[i + move] = max(-32768, min(32767, out[i + move] + round(take[i] * edge)))
+    with wave.open(str(target), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(out.tobytes())
+    return shifts
+
+
 def finish_takes(server, names, out, look, photo, seconds, resolution, tier, seed, sound=None, speech=""):
     """Run each variant on `server`. One failure does not cost the others; each result is saved as it arrives.
 
-    H3 makes its own soundtrack even when given one, so with `sound` its video is kept as *-h3.mp4 beside the final.
+    H3 speaks the lines again in its own sound, and its lips follow that. With `sound`, the result carries the take's
+    own recording, moved phrase by phrase to fit, and H3's version is kept beside it as *-h3.mp4.
     """
     urls, failures = {}, []
 
@@ -192,12 +265,14 @@ def finish_takes(server, names, out, look, photo, seconds, resolution, tier, see
         if sound:
             own = target.with_name(f"{target.stem}-h3.mp4")
             own.write_bytes(video)
-            with_sound(own, sound, target)
+            fitted = target.with_name(f"{target.stem}-sound.wav")
+            shifts = retime(sound, own, fitted)
+            with_sound(own, fitted, target)
         else:
             target.write_bytes(video)
         record = {"variant": name, "tier": tier, "seconds_waited": round(time.monotonic() - began, 1),
                   "seed": result.get("seed"), "timings": result.get("timings"), "prompt": request["prompt"],
-                  "duration": seconds, "resolution": resolution}
+                  "duration": seconds, "resolution": resolution, **({"sound_shifts": shifts} if sound else {})}
         target.with_suffix(".json").write_text(json.dumps(record, indent=2))
         print(f"wrote {target} after {record['seconds_waited']} s", flush=True)
     if failures:

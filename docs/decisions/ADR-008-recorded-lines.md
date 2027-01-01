@@ -18,8 +18,9 @@ Ming-3.0-tts-0.5B (MIT), and neither reports when each phoneme is spoken.
 - **A line is refused when under half of its phonemes are heard:** the wrong file, or a voice that dropped words.
 - **The take is the script.** `say(..., direct="...")` and sounds in brackets go to `--script` and never to a voice.
   `effort` scales how far the mouth opens, but not closures.
-- **`finish.py --sound --speech`** gives H3 the voice as the clip's own soundtrack, quotes the words in its prompt, and
-  puts the take's sound on the result. H3's own version is kept beside it.
+- **`finish.py --sound --speech`** gives H3 the voice as the clip's own soundtrack and quotes the words in its prompt. H3
+  speaks the lines again and may pause longer between them, so the take's recording is moved phrase by phrase to
+  fit before it goes on the result. H3's own version is kept beside it. ADR-006 has the measurements.
 
 ## Consequences
 - Against lines whose true times are known, half of the phonemes start within 5 ms and 90% within 20 ms (test P10,
