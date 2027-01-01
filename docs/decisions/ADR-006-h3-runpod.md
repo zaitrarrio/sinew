@@ -70,8 +70,9 @@ seed 7, 7 min 56 s, about $0.36.
   timestamp, then one vision block for the whole clip (`h3/presentation.rs`); h3-rs writes each timestamp before its own
   block (`h3-text/src/present.rs`). This is a defect, but not yet shown to be why the likeness is lost.
 
-Fourth GPU run (2027-01-01): the third run again, same inputs and seed, on a fastvideo-rs image that differs only by
-[PR 311](https://github.com/zaitrarrio/fastvideo-rs/pull/311). 10 min 40 s, about $0.48.
+Fourth GPU run (2027-01-01): the third run again, same inputs and seed, on a fastvideo-rs image with
+[PR 311](https://github.com/zaitrarrio/fastvideo-rs/pull/311). The earlier image also shipped binaries from 2026-12-17, so
+the two differ by more than that fix. 10 min 40 s, about $0.48.
 
 | Variant | Head turn | Smile | Jaw | Blinks | Gaze | Look |
 |---|---|---|---|---|---|---|
