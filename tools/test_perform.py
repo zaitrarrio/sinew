@@ -1,10 +1,13 @@
-"""Tests P1 to P14 from docs/TDD-002-performance.md. P7 and P10 are skipped unless `task voice -- --align` has run."""
-import difflib, io, math, pathlib, subprocess, sys, tempfile, unittest, unittest.mock, wave
+"""Tests P1 to P14 and P16 to P23 from docs/TDD-002-performance.md.
+
+P7 and P10 are skipped unless `task voice -- --align` has run.
+"""
+import difflib, io, json, math, pathlib, subprocess, sys, tempfile, unittest, unittest.mock, wave
 from contextlib import redirect_stdout
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-import perform, voice
+import perform, posture, voice
 from perform import Take, ease
 
 
@@ -202,6 +205,197 @@ class PerformTest(unittest.TestCase):
         scene = Take(Spelled()).hold(1).stare(5).look(20).hold(7).compile()
         self.assertEqual([t for t in scene["blinks"] if 1 <= t < 6], [])
         self.assertTrue([t for t in scene["blinks"] if 6 <= t < 6.5])
+
+    def channels(self):
+        """Sinew's own list of body channels."""
+        sinew = ROOT / "target/release/sinew"
+        if not sinew.is_file():
+            self.skipTest("needs `task native`")
+        return json.loads(subprocess.run([sinew, "channels"], check=True, capture_output=True, text=True).stdout)
+
+    def body(self, **kw):
+        return Take(Spelled(), body=True, **kw)
+
+    @staticmethod
+    def at(scene, channel, t):
+        """A body channel at a time, at rest if nothing moves it."""
+        rest = posture.CHANNELS[posture.plain(channel)].rest
+        keys = scene["body"].get(channel)
+        return value(keys, t) if keys else rest
+
+    def test_p16_channels_are_the_ones_sinew_has(self):
+        theirs = self.channels()
+        for c in theirs:
+            mine = posture.CHANNELS[posture.plain(c["name"])]
+            self.assertEqual((mine.least, mine.most, mine.unit), (c["min"], c["max"], c["unit"]), c["name"])
+            self.assertAlmostEqual(mine.rest, c["rest"], places=6, msg=c["name"])
+            self.assertEqual(mine.paired, c["name"][-2:] in ("_L", "_R"), c["name"])
+        self.assertEqual(len(theirs), sum(1 + c.paired for c in posture.CHANNELS.values()))
+
+    def test_p16_sinew_accepts_every_direction_to_the_body(self):
+        self.channels()
+        take = self.body(holds={"R": "key"}).camera(12, 4, 190, on="waist")
+        for name in perform.FEELINGS:
+            take.feel(name, 1.5).hold(0.2).mask(name).hold(0.1).unmask()
+        for name in perform.REACTIONS:
+            take.react(name, 1.5).hold(0.3)
+        for place in posture.PLACES:
+            take.arm("LR", place, 1.1).hold(0.2)
+        for shape in posture.SHAPES:
+            take.hand("L", shape).hold(0.2)
+        take.step(forward=-30).hold(2).step(left=20).camera(on=(0, 100, 0)).say("ɑ *m* ɑ").pose(weight=-1, turn=20)
+        scene = take.hold(1).compile()
+        for name, keys in scene["body"].items():
+            c = posture.CHANNELS[posture.plain(name)]
+            self.assertTrue(all(c.least <= x <= c.most for _, x in keys), name)
+        self.assertEqual(len(scene["aim"]), len(scene["camera"]))
+        self.assertEqual(scene["holds"], {"R": "key"})
+        with tempfile.TemporaryDirectory() as folder:
+            take.write(pathlib.Path(folder) / "all")
+            run = subprocess.run([ROOT / "target/release/sinew", "fingerprint", f"{folder}/all.json"], cwd=ROOT,
+                                 capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_p16_arms_and_hands_go_where_they_are_sent(self):
+        take = self.body().hold(1).arm("R", "offer", 0.5, over=0.6).hand("R", "open", over=0.3).hold(2)
+        scene, offer = take.compile(), posture.PLACES["offer"]
+        for name in ("arm_forward", "elbow_bend", "forearm_turn_in"):
+            c = posture.CHANNELS[name]
+            self.assertAlmostEqual(self.at(scene, f"{name}_R", 2.5), (c.rest + offer[name]) / 2, delta=1.5, msg=name)
+            self.assertAlmostEqual(self.at(scene, f"{name}_R", 0.9), c.rest, delta=1.5, msg=name)
+            self.assertAlmostEqual(self.at(scene, f"{name}_L", 2.5), c.rest, delta=1.5, msg=name)
+        self.assertLess(self.at(scene, "fingers_curl_R", 2.5), 0.15)
+        # What is set before any time passes is how the person stands from the first frame.
+        scene = self.body().feel("sad", over=0.5).arm("L", "chest").pose(weight=0.7).hold(1).compile()
+        self.assertAlmostEqual(self.at(scene, "elbow_bend_L", 0), posture.PLACES["chest"]["elbow_bend"], delta=1.5)
+        self.assertAlmostEqual(self.at(scene, "spine_bend", 0), posture.STANCES["sad"]["spine_bend"], delta=0.5)
+        self.assertAlmostEqual(self.at(scene, "weight", 0), 0.7, delta=0.2)
+
+    def test_p17_steps_do_not_slide(self):
+        ways = (dict(forward=-30), dict(forward=35), dict(left=25), dict(forward=-15, left=-20))
+        for way, turn in [*((way, 0) for way in ways), (ways[1], 90), (ways[3], -35)]:
+            take = self.body().pose(turn=turn).hold(0.5).step(**way).hold(2).step(forward=10).hold(2)
+            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            scene = take.compile()
+            lifted = {"L": 0.0, "R": 0.0}
+            for foot in "LR":
+                standing = None
+                for i in range(round(scene["duration"] * 60)):
+                    t = i / 60
+                    up = self.at(scene, f"foot_up_{foot}", t)
+                    lifted[foot] = max(lifted[foot], up)
+                    ahead = self.at(scene, f"foot_forward_{foot}", t)
+                    aside = self.at(scene, f"foot_out_{foot}", t) * (1 if foot == "L" else -1)
+                    now = (self.at(scene, "move_forward", t) + c * ahead - s * aside,
+                           self.at(scene, "move_left", t) + s * ahead + c * aside)
+                    if up > 0.1:
+                        standing = None
+                    elif standing is None:
+                        standing = now
+                    else:
+                        self.assertLess(math.dist(standing, now), 0.1, f"{way}, {foot} at {t:.2f} s")
+                    other = self.at(scene, f"foot_up_{'R' if foot == 'L' else 'L'}", t)
+                    self.assertLess(min(up, other), 0.1, "one foot stays down")
+            self.assertGreater(min(lifted.values()), 2)
+            end = scene["duration"]
+            ahead, aside = way.get("forward", 0) + 10, way.get("left", 0)
+            self.assertAlmostEqual(self.at(scene, "move_forward", end), c * ahead - s * aside, delta=0.1)
+            self.assertAlmostEqual(self.at(scene, "move_left", end), s * ahead + c * aside, delta=0.1)
+
+    def test_p23_a_cut_is_a_cut(self):
+        take = Take(Spelled()).camera(distance=60).hold(1).camera(distance=50).camera(10, 5, 90, cut=True).hold(1)
+        take.camera(20, 5, 90).hold(1).camera(distance=40, cut=True).hold(1)
+        keys = take.compile()["camera"]
+        frame = lambda t: [value([[k[0], k[i]] for k in keys], t) for i in (1, 2, 3)]
+        self.assertAlmostEqual(frame(0.998)[2], 50, delta=0.1)  # a push that ends as the cut comes
+        self.assertEqual(frame(1), [10, 5, 90])
+        self.assertEqual(frame(2.998), [20, 5, 90])  # and a shot that holds until it does
+        self.assertEqual(frame(3), [0, 0, 40])
+        self.assertTrue(all(a[0] < b[0] for a, b in zip(keys, keys[1:])))
+        whole = self.body().camera(on="body").hold(1).camera(on="face", cut=True).hold(1).compile()
+        self.assertEqual([k[0] for k in whole["aim"]], [k[0] for k in whole["camera"]])
+        with self.assertRaisesRegex(perform.Failure, "nothing to cut from"):
+            Take(Spelled()).camera(cut=True)
+
+    def test_p18_looking_ahead_holds_the_other_person(self):
+        def face(take, t):
+            """Where the face points, in degrees: what the head does on top of the trunk."""
+            s = take.compile()
+            lean = 1.5 * self.at(s, "weight", t)  # standing on one leg
+            return [value(s["head"]["twist"], t) + self.at(s, "spine_twist", t) + self.at(s, "pelvis_twist", t),
+                    value(s["head"]["lean"], t) + self.at(s, "spine_lean", t) + self.at(s, "pelvis_lean", t) - lean,
+                    value(s["head"]["bend"], t) + self.at(s, "spine_bend", t) + self.at(s, "pelvis_bend", t)]
+        straight = face(self.body().hold(3), 2)
+        moves = [lambda t: t.pose(spine_bend=25, over=0.5), lambda t: t.pose(pelvis_bend=20, spine_twist=-30),
+                 lambda t: t.pose(spine_lean=12, weight=1)]
+        moves += [lambda t, name=name: t.feel(name, 1.4) for name in perform.FEELINGS]
+        for i, move in enumerate(moves):
+            take = self.body().hold(0.5)
+            move(take)
+            for a, b in zip(face(take.hold(2.5), 2), straight):
+                self.assertAlmostEqual(a, b, delta=0.5, msg=f"move {i}")
+
+    def test_p19_a_mask_does_not_hide_the_stance(self):
+        slump = lambda take: self.at(take.hold(3).compile(), "spine_bend", 2.5) - self.at(
+            self.body().hold(3).compile(), "spine_bend", 2.5)
+        bare = slump(self.body().feel("sad", 1.2))
+        self.assertGreater(bare, 3)
+        self.assertGreater(slump(self.body().feel("sad", 1.2).mask("joy")), 0.7 * bare)
+
+    def test_p20_a_busy_arm_stays_busy(self):
+        calm = self.body().arm("R", "offer").hand("R", "open").hold(3).compile()
+        shrug = self.body().arm("R", "offer").hand("R", "open").hold(1).react("shrug").hold(2).compile()
+        most = lambda name: max(abs(self.at(shrug, name, t / 20) - self.at(calm, name, t / 20)) for t in range(60))
+        for name in ("arm_forward", "elbow_bend", "forearm_turn_in"):
+            self.assertLess(most(f"{name}_R"), 2, name)
+        self.assertGreater(most("elbow_bend_L"), 20)
+        self.assertGreater(min(most("shoulder_up_L"), most("shoulder_up_R")), 8)
+
+    def test_p21_the_body_never_freezes(self):
+        scene = self.body().hold(12).compile()
+        for name, least in (("breath", 0.1), ("weight", 0.01), ("elbow_bend_L", 0.2), ("arm_forward_R", 0.1)):
+            for start in range(10):
+                seen = [self.at(scene, name, start + i / 30) for i in range(61)]
+                self.assertGreater(max(seen) - min(seen), least, f"{name} from {start} s")
+        scene = self.body().hold(1).say("m ɑ m ɑ m ɑ m ɑ m ɑ m ɑ", breath=0.5).hold(1).compile()
+        self.assertGreater(self.at(scene, "breath", 1.5), 0.8)  # in before the line, out along it
+        self.assertLess(self.at(scene, "breath", 2.6), 0.3)
+
+    def test_p22_the_body_leaves_the_face_alone(self):
+        def play(**kw):
+            take = Take(Spelled(), seed=5, **kw).feel("sad").mask("joy").look(12, -5).hold(1)
+            take.say("m ɑ *m {go}ɑ* d ɑ", go=lambda: take.react("flinch").unmask()).react("sigh").listen(2)
+            return take.hold(1).compile()
+        head, body = play(), play(body=True)
+        for part in ("muscles", "gaze", "blinks"):
+            self.assertEqual(head[part], body[part], part)
+        self.assertEqual(sorted(head), sorted(set(body) - {"body", "aim"}))
+        self.assertNotIn("holds", body)
+        self.assertEqual(play(body=True), body)  # and the same take is the same performance
+
+    def test_p8_mistakes_with_the_body_are_named(self):
+        for call in (lambda t: t.arm("R", "offer"), lambda t: t.hand("R", "open"), lambda t: t.step(forward=10),
+                     lambda t: t.pose(weight=1), lambda t: t.camera(on="waist")):
+            with self.assertRaisesRegex(perform.Failure, r"Take\(voice, body=True\)"):
+                call(Take(Spelled()))
+        with self.assertRaisesRegex(perform.Failure, r"Take\(voice, body=True\)"):
+            Take(Spelled(), holds={"R": "key"})
+        take = self.body()
+        for call, message in (
+                (lambda: take.arm("right", "offer"), "'right'; a side is L, R or LR"),
+                (lambda: take.arm("R", "up"), "unknown place 'up'; try rest, palm, offer"),
+                (lambda: take.hand("R", "fist"), "unknown hand 'fist'; try loose, open"),
+                (lambda: take.pose(elbow=40), "no channel 'elbow'; did you mean elbow_bend"),
+                (lambda: take.pose(elbow_bend_R=200), "elbow_bend_R takes 4 to 145, not 200"),
+                (lambda: take.pose(weight_L=1), "weight has no sides"),
+                (lambda: take.camera(on="knees"), "unknown framing 'knees'; try face, chest"),
+                (lambda: take.step(), "where to"),
+                (lambda: take.step(forward=80), "at most 50 cm"),
+                (lambda: take.hold(1).step(forward=10).step(forward=10), "still stepping"),
+                (lambda: self.body(holds={"R": "sword"}), "unknown thing 'sword'; try key"),
+                (lambda: self.body(holds={"right": "key"}), "'right'; a hand is L or R")):
+            with self.assertRaisesRegex(perform.Failure, message):
+                call()
 
     def test_the_score_lists_what_happens_when(self):
         take = Take(Spelled()).beat("He knows").feel("sad", 1.2).mask("warm")

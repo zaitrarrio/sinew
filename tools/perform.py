@@ -12,7 +12,9 @@ run takes you trust.
 """
 import argparse, json, math, pathlib, random, re, runpy, sys, wave
 
+import posture
 import voice as voices
+from posture import Failure, ease
 
 RATE = 60  # curve samples per second, before they are reduced to keys
 RISE, FALL = 0.015, 0.050  # seconds a muscle takes to respond; `activate` in crates/core/src/muscles.rs
@@ -112,22 +114,21 @@ REACTIONS = {
                    "bend": [(0, 0), (0.45, 2.5), (1.10, 2.0), (1.80, 0)]},
     "nod": {"bend": [(0, 0), (0.18, 5.0), (0.42, -1.0), (0.62, 2.0), (0.90, 0)]},
     "shake": {"twist": [(0, 0), (0.20, 6.0), (0.50, -6.0), (0.78, 3.5), (1.10, 0)]},
+    "shrug": {"frontalis_medial": [(0, 0), (0.25, 0.35), (0.80, 0.30), (1.30, 0)],
+              "frontalis_lateral": [(0, 0), (0.25, 0.45), (0.80, 0.40), (1.30, 0)],
+              "depressor_anguli_oris": [(0, 0), (0.28, 0.40), (0.80, 0.35), (1.30, 0)],
+              "mentalis": [(0, 0), (0.28, 0.35), (0.80, 0.30), (1.20, 0)],
+              "lean": [(0, 0), (0.35, 5.0), (0.85, 4.5), (1.50, 0)]},
+    "sigh": {"nasalis_alar": [(0, 0), (0.55, 0.35), (0.95, 0)],
+             "digastric": [(0.90, 0), (1.15, 0.16), (1.80, 0.06), (2.20, 0)],
+             "orbicularis_oculi_palpebral": [(0.90, 0), (1.25, 0.22), (1.90, 0.15), (2.50, 0)],
+             "bend": [(0, 0), (0.75, -2.0), (1.00, -1.8), (2.00, 3.0), (2.90, 0)]},
 }
 ANGLES = {"twist", "lean", "bend"}
 STRESS = {"frontalis_medial": 0.32, "frontalis_lateral": 0.38, "levator_palpebrae": 0.20}
 MOUTH = {muscle for shape in VISEMES.values() for muscle in shape}
 CORNERS = {"zygomaticus_major", "levator_anguli_oris", "depressor_anguli_oris", "buccinator"}
 MIDLINE = {"procerus", "mentalis", "digastric", "masseter"}
-
-
-class Failure(Exception):
-    pass
-
-
-def ease(a, b, t):
-    """0 before a, 1 after b, smooth between: the curve Sinew draws between keys."""
-    u = min(1.0, max(0.0, (t - a) / (b - a))) if b > a else float(t >= b)
-    return u * u * (3 - 2 * u)
 
 
 def side(muscle):
@@ -188,7 +189,7 @@ def reduce(curve, tolerance):
 class Take:
     """A performance under construction. Each call acts at the current time; `say`, `hold` and `listen` move it on."""
 
-    def __init__(self, voice, fps=24, seed=1, hair=None, identity=None):
+    def __init__(self, voice, fps=24, seed=1, hair=None, identity=None, body=False, holds=None):
         self.voice, self.fps, self.seed = voice, fps, seed
         self.hair, self.identity = hair or {}, identity or []
         self.pcm = bytearray()
@@ -200,6 +201,17 @@ class Take:
         self.masks, self.hiding = [(0.0, 0.0, {})], [(0.0, 0.0, (0.0,))]  # what is put on, and how firmly
         self.reactions, self.listens, self.stares = [], [], []
         self.cue = None  # the time of the cue that is running, if one is
+        self.whole, self.holds = body, dict(holds or {})
+        if self.holds:
+            self._needs_body("holds")
+        for hand, thing in self.holds.items():
+            if hand not in ("L", "R"):
+                raise Failure(f"holds: {hand!r}; a hand is L or R")
+            posture.pick("thing", thing, dict.fromkeys(posture.THINGS))
+        self.channels = {}  # body channel -> moves, as for `follow`
+        self.stances, self.fronts = [(0.0, 0.0, {})], [(0.0, 0.0, {})]  # what feelings and masks do to the body
+        self.busy = {(part, side): [(0.0, 0.0, (0.0,))] for part in ("arm", "hand") for side in "LR"}
+        self.steps, self.spot, self.aims, self.frame = [], (0.0, 0.0), [], posture.FRAMES["face"]
 
     @property
     def now(self):
@@ -212,6 +224,10 @@ class Take:
     def _moves_time(self, call):
         if self.cue is not None:
             raise Failure(f"{call} cannot move time on inside a cue; put it after the line")
+
+    def _needs_body(self, call):
+        if not self.whole:
+            raise Failure(f"{call} needs the whole person; cast them with Take(voice, body=True)")
 
     def _expression(self, name, amount, scale):
         if name not in FEELINGS:
@@ -226,25 +242,30 @@ class Take:
     def feel(self, name, amount=1.0, over=0.45):
         """Move into an expression over `over` seconds."""
         self.feelings.append((self.now, over, self._expression(name, amount, {})))
+        stance = {c: x * min(amount, 1.5) for c, x in posture.STANCES[name].items()}
+        self.stances.append((self.now, 1.4 * over if self.now else 0.0, stance))
         return self._note("feel", f"{name} {amount:g}, over {over:g} s")
 
     def mask(self, name, amount=1.0, over=0.45):
         """Show one feeling to hide another. What `feel` set goes on underneath, and leaks out around the eyes."""
         self.masks.append((self.now, over, self._expression(name, amount, POSED)))
         self.hiding.append((self.now, over, (1.0,)))
+        front = {c: x * amount for c, x in posture.STANCES[name].items()}
+        self.fronts.append((self.now, 1.4 * over if self.now else 0.0, front))
         return self._note("mask", f"{name} {amount:g}, over {over:g} s")
 
     def unmask(self, over=0.6):
         """Let the mask go, so that what is underneath shows."""
         self.masks.append((self.now, over, {}))
         self.hiding.append((self.now, over, (0.0,)))
+        self.fronts.append((self.now, 1.4 * over, {}))
         return self._note("unmask", f"over {over:g} s")
 
     def react(self, name, amount=1.0):
         """Something the body does by itself. It starts now and overlaps what comes next."""
         if name not in REACTIONS:
             raise Failure(f"unknown reaction {name!r}; try {', '.join(REACTIONS)}")
-        self.reactions.append((self.now, amount, REACTIONS[name]))
+        self.reactions.append((self.now, amount, name))
         return self._note("react", f"{name} {amount:g}")
 
     def look(self, yaw=0.0, pitch=0.0):
@@ -257,12 +278,90 @@ class Take:
         self.turns.append((self.now, over, (twist, lean, bend)))
         return self._note("head", f"twist {twist:g}, lean {lean:g}, bend {bend:g}, over {over:g} s")
 
-    def camera(self, orbit=0.0, elevation=0.0, distance=70.0):
-        """Set a camera key. The camera glides from each key to the next."""
-        if self.shots and self.shots[-1][0] == round(self.now, 4):
-            self.shots.pop()
-        self.shots.append([round(self.now, 4), orbit, elevation, distance])
-        return self._note("camera", f"orbit {orbit:g}, elevation {elevation:g}, distance {distance:g}")
+    def camera(self, orbit=0.0, elevation=0.0, distance=70.0, on=None, cut=False):
+        """Set a camera key. The camera glides from each key to the next, or with `cut` changes at once.
+
+        `on` is what a whole person's camera looks at until it is changed: face, chest, waist, body, or a point in cm.
+        """
+        if on is not None:
+            self._needs_body("camera(on=...)")
+            self.frame = posture.pick("framing", on, posture.FRAMES) if isinstance(on, str) else tuple(on)
+        now, (x, y, z) = round(self.now, 4), self.frame
+        if cut and not (self.shots and now):
+            raise Failure("there is nothing to cut from yet; the first shot needs no cut")
+        at = [x + self.spot[0], y, z + self.spot[1]]
+        for track, key in (self.shots, [orbit, elevation, distance]), (self.aims, at):
+            last = track.pop() if track and track[-1][0] == now else None
+            if cut:  # the shot before it lasts until the cut
+                track.append([round(now - 0.001, 4), *(last or track[-1])[1:]])
+            track.append([now, *key])
+        what = f"orbit {orbit:g}, elevation {elevation:g}, distance {distance:g}"
+        return self._note("camera", "cut to " * cut + what + (f", on {on}" if on is not None else ""))
+
+    def _move(self, channel, value, over, late=0.0):
+        """Send one channel somewhere. What is set before any time passes is how the person starts."""
+        start, over = (self.now + late, over) if self.now else (0.0, 0.0)
+        moves = self.channels.setdefault(channel, [(0.0, 0.0, (posture.CHANNELS[posture.plain(channel)].rest,))])
+        moves.append((start, over, (value,)))
+
+    def _occupy(self, part, side, busy, over):
+        self.busy[part, side].append((self.now, over, (float(busy),)) if self.now else (0.0, 0.0, (float(busy),)))
+
+    def arm(self, side, place, amount=1.0, over=0.7):
+        """Move an arm, "L", "R" or "LR", to a place: rest, palm, offer, reach, stop, chest or open.
+
+        Below 1, `amount` stops on the way there. The hand opens with it, unless `hand` has given it a shape.
+        """
+        self._needs_body("arm")
+        goal = posture.pick("place", place, posture.PLACES)
+        for s in posture.sides(side):
+            for c, late in posture.ARM.items():
+                rest = posture.CHANNELS[c].rest
+                low, high = posture.CHANNELS[c].least, posture.CHANNELS[c].most
+                self._move(f"{c}_{s}", min(high, max(low, rest + (goal.get(c, rest) - rest) * amount)), over, late)
+            self._occupy("arm", s, place != "rest", over)
+            if not self.busy["hand", s][-1][2][0]:
+                self._fingers(s, posture.SHAPES[posture.COMES_WITH.get(place, "loose")], min(1.0, amount), over)
+        return self._note("arm", f"{side} {place} {amount:g}, over {over:g} s")
+
+    def _fingers(self, side, shape, amount, over):
+        for c, goal, rest in zip(posture.FINGERS, shape, posture.SHAPES["loose"]):
+            self._move(f"{c}_{side}", rest + (goal - rest) * amount, over)
+
+    def hand(self, side, shape, amount=1.0, over=0.35):
+        """Shape a hand, "L", "R" or "LR": loose, open, cradle, closed or point. It keeps it until it is loose again."""
+        self._needs_body("hand")
+        goal = posture.pick("hand", shape, posture.SHAPES)
+        for s in posture.sides(side):
+            self._fingers(s, goal, min(1.0, amount), over)
+            self._occupy("hand", s, shape != "loose", over)
+        return self._note("hand", f"{side} {shape} {amount:g}, over {over:g} s")
+
+    def pose(self, over=0.7, **channels):
+        """Set body channels by name (`sinew channels` lists them). Those it does not name stay as they are."""
+        self._needs_body("pose")
+        for name, value in channels.items():
+            for c in posture.resolve(name, value):
+                self._move(c, value, over)
+                if part := posture.part(c):
+                    self._occupy(part, c[-1], value != posture.CHANNELS[posture.plain(c)].rest, over)
+        return self._note("pose", ", ".join(f"{c} {x:g}" for c, x in channels.items()) + f", over {over:g} s")
+
+    def step(self, forward=0.0, left=0.0, over=None):
+        """Take one step, in cm, by the way they face: a foot goes, the weight follows, and the other foot joins it."""
+        self._needs_body("step")
+        far = math.hypot(forward, left)
+        if not far:
+            raise Failure("where to? step takes forward, left or both, in cm")
+        if far > 50:
+            raise Failure(f"one step is at most 50 cm, not {far:g}; take more of them")
+        if self.steps and self.now < (end := self.steps[-1].start + self.steps[-1].over):
+            raise Failure(f"still stepping until {end:.2f} s; let time pass before the next one")
+        lead = "L" if left > 0 else "R" if left < 0 else "R" if self.steps and self.steps[-1].lead == "L" else "L"
+        turn = self.channels.get("turn", [(0.0, 0.0, (0.0,))])[-1][2][0]
+        self.steps.append(posture.Step(self.now, over or 0.75 + 0.012 * far, left, forward, lead, turn))
+        self.spot = tuple(a + b for a, b in zip(self.spot, self.steps[-1].ground()))
+        return self._note("step", f"forward {forward:g}, left {left:g}, over {self.steps[-1].over:.2g} s")
 
     def _wait(self, seconds):
         self.pcm += bytes(2 * round(seconds * self.voice.rate))
@@ -354,12 +453,15 @@ class Take:
         """What happens when, one line a call."""
         return [f"{t:7.2f}  {call:<7} {what}" for t, call, what in sorted(self.events, key=lambda e: e[0])]
 
+    def _talking(self, t):
+        return max((bump(a - 0.12, a, b, b + 0.16, t) for a, b in self.lines), default=0.0)
+
     def _speech(self, t):
         """Mouth muscles for speech, and how much the character is talking, 0 to 1.
 
         Every sound pulls on the mouth, most at its own moment, after Cohen and Massaro (1993).
         """
-        talking = max((bump(a - 0.12, a, b, b + 0.16, t) for a, b in self.lines), default=0.0)
+        talking = self._talking(t)
         total, pull = 0.0, {}
         if talking:
             for a, b, shape, effort in self.mouth:
@@ -396,9 +498,9 @@ class Take:
     def _reaction(self, t, talking):
         """Muscles and head angles of the reactions under way. Speech keeps the lips."""
         now = {}
-        for start, amount, keys in self.reactions:
+        for start, amount, name in self.reactions:
             if start <= t <= start + 3:
-                for m, track in keys.items():
+                for m, track in REACTIONS[name].items():
                     give = 1 - talking if m in MOUTH else 1.0
                     now[m] = now.get(m, 0.0) + amount * give * along(track, t - start)
         return now
@@ -428,6 +530,63 @@ class Take:
                 last = cue
         staring = lambda t: any(a <= t < b for a, b in self.stares)
         return [round(t, 3) for t in out if t < length - 0.2 and not staring(t)]
+
+    def _posture(self, count):
+        """Every body channel, sampled RATE times a second."""
+        rng = random.Random(f"body {self.seed}")  # its own, so that casting a body leaves the face as it was
+        phase = [rng.uniform(0, math.tau) for _ in range(12)]
+        skew = {"L": rng.uniform(0.6, 1.0), "R": rng.uniform(0.6, 1.0)}  # hands do not beat time alike
+        names = [c for name, k in posture.CHANNELS.items() for c in posture.resolve(name, k.rest)]
+        moves = {c: sorted(track, key=lambda m: m[0]) for c, track in self.channels.items()}
+        chest = [(start + 0.25, 0.9, (0.10 * goal[0],)) for start, _, goal in self.looks]  # it turns a little, last
+        chest[0] = (0.0, 0.0, (0.0,))
+        airs = [(at, size, min((b for a, b in self.lines if a >= at), default=at + size + 1))
+                for at, size in self.breaths]
+        curves = {c: [] for c in names}
+        for i in range(count):
+            t = i / RATE
+            free = {key: 1 - follow(track, t)[0] for key, track in self.busy.items()}
+            now = {c: follow(moves[c], t)[0] if c in moves else posture.CHANNELS[posture.plain(c)].rest for c in names}
+
+            def add(channel, x):
+                """Add to a channel, on both sides if it names none. Arms and hands that are busy keep what they do."""
+                base, part = posture.plain(channel), posture.part(channel)
+                both = posture.CHANNELS[base].paired and channel == base
+                for c in (f"{base}_L", f"{base}_R") if both else (channel,):
+                    now[c] += x * (free[part, c[-1]] if part else 1.0)
+
+            hidden = follow(self.hiding, t)[0]
+            for track, share in ((self.stances, 1 - posture.HIDDEN * hidden), (self.fronts, posture.PUT_ON)):
+                for c, x in self._blend(track, t).items():
+                    add(c, share * x)
+            for start, amount, name in self.reactions:
+                if start <= t <= start + 3:
+                    for c, track in posture.REACTIONS.get(name, {}).items():
+                        add(c, amount * along(track, t - start))
+            for step in self.steps:
+                for c, x in step.at(t).items():
+                    add(c, x)
+            for at in self.stresses:  # the hands and chest beat time
+                k = bump(at - 0.16, at + 0.02, at + 0.08, at + 0.50, t)
+                add("spine_bend", 1.1 * k)
+                for side in "LR":
+                    add(f"elbow_bend_{side}", 5.0 * k * skew[side])
+            wave = lambda hz, k: math.sin(math.tau * hz * t + phase[k])
+            quiet = 1 - self._talking(t)
+            air = quiet * (0.22 + 0.18 * wave(0.23, 0))
+            for at, size, end in airs:  # in before a line, and out along it
+                air = max(air, min(1.0, 0.6 + size) * ease(at, at + size, t) * (1 - ease(at + size, end, t)))
+            add("breath", air)
+            add("weight", 0.05 * wave(0.07, 1) + 0.03 * wave(0.19, 2))
+            add("spine_twist", follow(chest, t)[0] + 0.5 * wave(0.09, 3))
+            add("spine_lean", 0.4 * wave(0.12, 4))
+            for side, k in (("L", 5), ("R", 8)):  # not through `add`: an arm held out drifts too
+                now[f"elbow_bend_{side}"] += 0.8 * wave(0.17, k) + 0.4 * wave(0.41, k + 1)
+                now[f"arm_forward_{side}"] += 0.5 * wave(0.14, k + 2) + 0.35 * wave(0.37, k)
+            for c, x in now.items():
+                k = posture.CHANNELS[posture.plain(c)]
+                curves[c].append(min(k.most, max(k.least, x)))
+        return curves
 
     def _curves(self, count, length, rng):
         """Every muscle and angle, sampled RATE times a second."""
@@ -501,13 +660,33 @@ class Take:
             for half, gain in gains.items():
                 old = halves.get(half, [0.0] * count)
                 halves[half] = [max(o, min(1.0, x * gain)) for o, x in zip(old, curve)]
+        whole = {}
+        if self.whole:
+            body = self._posture(count)
+            # The neck undoes what the trunk does, so that looking at 0, 0 is always looking at the other person.
+            # Standing on one leg leans the trunk too: `Rig::pose` in crates/core/src/body.rs.
+            sway = [-1.5 * w for w in body["weight"]]
+            for angle, trunk in (("twist", ("pelvis_twist", "spine_twist")), ("bend", ("pelvis_bend", "spine_bend")),
+                                 ("lean", ("pelvis_lean", "spine_lean"))):
+                undo = zip(angles[angle], body[trunk[0]], body[trunk[1]], sway if angle == "lean" else [0.0] * count)
+                angles[angle] = [x - a - b - c for x, a, b, c in undo]
+            whole["body"] = {}
+            for c, curve in body.items():
+                k = posture.CHANNELS[posture.plain(c)]
+                if max(abs(x - k.rest) for x in curve) > posture.TOLERANCE[k.unit]:
+                    whole["body"][c] = reduce(curve, posture.TOLERANCE[k.unit])
+            if not self.shots:
+                whole["camera"], self.aims = [[0.0, 0.0, 4.0, 400.0]], [[0.0, *posture.FRAMES["body"]]]
+            whole["aim"] = self.aims
+            if self.holds:
+                whole["holds"] = self.holds
         return {
             "version": 1, "fps": self.fps, "duration": length, "identity": self.identity, "hair": self.hair,
             "blinks": self._blinks(length, rng),
             "muscles": {m: reduce(drive(c), 0.006) for m, c in sorted(halves.items()) if max(c) >= 0.01},
             "head": {k: reduce(angles[k], 0.05) for k in ("twist", "lean", "bend")},
             "gaze": {k: reduce(angles[k], 0.10) for k in ("yaw", "pitch")},
-            "camera": self.shots or [[0.0, 0.0, 0.0, 70.0]],
+            "camera": self.shots or [[0.0, 0.0, 0.0, 70.0]], **whole,
         }
 
     def write(self, stem):

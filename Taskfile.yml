@@ -48,7 +48,7 @@ tasks:
       - pnpm --dir web typecheck
 
   test:
-    desc: Run unit and acceptance tests (T1 to T9, B1 to B9, P1 to P15)
+    desc: Run unit and acceptance tests (T1 to T9, B1 to B12, P1 to P23)
     deps: [wasm, native]
     cmds:
       - cargo test --workspace --locked

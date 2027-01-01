@@ -7,6 +7,7 @@ description: Write Sinew takes (takes/*.py) that perform a scene - turn a charac
 
 A take is a short Python program: `from perform import Take`, and a function `take(voice)` that returns its `Take`.
 Read `takes/key_brave.py`, `key_stung.py` and `key_still.py` first: one scene and the same words, played three ways.
+`takes/keep_the_key.py` plays it with the whole body.
 
 ## 1. Decide before writing code
 
@@ -31,9 +32,9 @@ For auditions, change these answers and keep the words. Takes that differ only i
 | `t.head(twist, lean, bend, over)` | degrees, on top of what gaze does. Each call replaces the last, so name every angle you keep |
 | `t.say(line, breath, direct, effort, cue=lambda: ...)` | speaks. `*word*` is stressed; `{cue}` runs a direction as the next word starts |
 | `t.listen(s)`, `t.hold(s)` | takes in the other person; waits |
-| `t.react(name, amount)` | swallow, flinch, almost_speak, tremble, gasp, scoff, clench, close_eyes, nod, shake |
+| `t.react(name, amount)` | swallow, flinch, almost_speak, tremble, gasp, scoff, clench, close_eyes, nod, shake, shrug, sigh |
 | `t.stare(s)` | no blinking from now on for that long |
-| `t.camera(orbit, elevation, distance)` | a key it glides to; 45 is close, 60 shows the shoulders |
+| `t.camera(orbit, elevation, distance)` | a key it glides to, or with `cut=True` cuts to; 45 is close, 60 shows the shoulders |
 
 `feel`, `mask`, `look`, `head`, `react` and `stare` start now and overlap what follows. Only `say`, `listen` and `hold` take time.
 
@@ -44,6 +45,27 @@ For auditions, change these answers and keep the words. Takes that differ only i
 - **Use less.** One reaction a beat, one or two stressed words a line. A stare or a held silence beats a third gesture.
 - **Keep the last moment.** Hold at least a second after the last line, with something still going on in it.
 - Amounts near 1 are clear, 0.3 to 0.6 is a hint, above 1.3 is a cry.
+
+### With the whole body
+
+Use `Take(voice, body=True)` when the scene is about distance, an object, or what the hands give away. A talking face
+needs only the head, which fills the frame and renders faster.
+
+| Call | Use |
+|---|---|
+| `t.arm("R", place, amount, over)` | rest, palm, offer, reach, stop, chest, open; `"L"`, `"R"` or `"LR"` |
+| `t.hand("R", shape, amount, over)` | loose, open, cradle, closed, point |
+| `t.step(forward, left)` | one step in cm, 10 to 35. Toward someone is asking, away is being hit |
+| `t.pose(weight=0.5, spine_bend=6)` | any channel of `sinew channels`, for what has no name |
+| `t.camera(..., on="waist")` | face, chest, waist, body or a point. 400 on body is head to foot, 200 on waist, 150 on chest |
+| `Take(..., holds={"R": "key"})` | a key in the palm. `closed` hides it, `open` shows it |
+
+- **The body goes first.** The hand closes or the weight goes back, and then the face or the word follows.
+- **Give an object a life.** Seen, closed on, offered, kept. It says what the character will not.
+- **Hands are usually still.** One clear move a beat. `feel`, breath and stressed words already move the rest.
+- **Cut to what matters:** the hand when it closes, the face when it hears. Cut on a move, and keep each shot over a second.
+- To look at a hand in `palm`, `look(-14, -26).head(twist=-8, bend=17)`, with the signs turned for the left.
+- What is set before the first `hold` or `say` is how they stand when the scene opens.
 
 `direct` is for the voice: a sentence or two on how the line sounds and where it changes. Describe the sound
 ("bright, then thin"), not only the feeling. Sounds go in the line in brackets, such as `[Sigh]`, if the reader has them.

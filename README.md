@@ -58,6 +58,8 @@ Add a `body` block, even an empty one, and the scene shows a whole person standi
 - `aim` is the point the camera looks at and turns about, in cm: x toward the character's left, y up from the floor,
   z forward. Without it the camera stays on the face. 400 cm with an aim at y 90 shows head to foot.
 - `head` still turns the neck and head, on top of whatever the spine does.
+- `"holds": {"R": "key"}`, beside `body`, puts a house key in the right palm for the whole scene. See
+  [scenes/holding.json](scenes/holding.json).
 
 ## Directing a performance
 
@@ -99,7 +101,8 @@ t.say("That's *great*. I'm {crack}happy for you.", crack=lambda: t.unmask().look
 t.react("swallow").listen(1.5)
 ```
 
-- `react` takes swallow, flinch, almost_speak, tremble, gasp, scoff, clench, close_eyes, nod or shake.
+- `react` takes swallow, flinch, almost_speak, tremble, gasp, scoff, clench, close_eyes, nod, shake, shrug
+  or sigh.
 - `listen` attends to someone unseen. `stare` holds off blinks. `beat` names a moment.
 - `python3 tools/perform.py TAKE --score` prints what happens when.
 
@@ -115,6 +118,27 @@ clearest kept; `--pick key_brave:2=3` takes another. Without a reader Kokoro spe
 
 `.claude/skills/write-take` teaches Claude Code to write takes: describe a character and a situation and ask for an
 audition. See [ADR-009](docs/decisions/ADR-009-acting.md).
+
+### With the whole body
+
+`Take(voice, body=True)` casts the whole person. Breath, sway and the beat of stressed words come by themselves, and
+`feel` changes how they stand.
+
+```python
+t = Take(voice, body=True, holds={"R": "key"})
+t.camera(distance=400, on="body").arm("R", "palm").look(-14, -26).hold(1.5)
+t.look(0, 0).react("shrug").say("Keep it.")
+t.step(forward=16).arm("R", "offer").camera(5, 9, 215, on="waist", cut=True).hold(1)
+```
+
+- `arm` takes `"L"`, `"R"` or `"LR"` and a place: rest, palm, offer, reach, stop, chest or open.
+- `hand` shapes the fingers: loose, open, cradle, closed or point.
+- `step` takes one step in cm. `pose(weight=0.6, spine_bend=8)` sets any channel by name.
+- `react` also takes shrug and sigh. An arm that is doing something keeps doing it.
+- `camera(on=...)` frames the face, chest, waist, body or a point, and `cut=True` cuts instead of gliding.
+
+[takes/keep_the_key.py](takes/keep_the_key.py) plays a whole scene this way. See
+[ADR-011](docs/decisions/ADR-011-body-in-takes.md).
 
 ### Recorded lines
 
@@ -174,13 +198,13 @@ Over the WebSocket at `/stream`, send `{"type":"hello","token":"..."}` first, th
 
 | Path | What it is |
 |---|---|
-| `crates/core` | Muscles, rig, hair and timing. Deterministic, no GPU |
+| `crates/core` | Muscles, rig, hair, held things and timing. Deterministic, no GPU |
 | `crates/render` | wgpu renderer and WGSL shaders |
 | `crates/cli` | `sinew render`, `fingerprint`, `bench`, `channels` |
 | `crates/stream` | WebSocket server and encoder |
 | `crates/web`, `web` | WASM bindings and the TypeScript client |
 | `tools/convert.py`, `tools/dress.py` | Build the head and body assets from MHR, and the clothes |
-| `tools/perform.py`, `tools/voice.py`, `takes` | Performance compiler, its voices and example takes |
+| `tools/perform.py`, `tools/posture.py`, `tools/voice.py`, `takes` | Performance compiler, what it knows of the body, its voices and example takes |
 | `docs` | Decisions and the test plans ([head](docs/TDD-001-head-slice.md), [performance](docs/TDD-002-performance.md), [body](docs/TDD-003-body.md)) |
 
 ## Known limits
@@ -188,6 +212,7 @@ Over the WebSocket at `/stream`, send `{"type":"hello","token":"..."}` first, th
 - Muscles blend sculpted shapes. There is no simulated tissue, so skin does not slide or wrinkle dynamically.
 - Muscle gains were set by eye, not fitted to captured faces.
 - Clothes follow the skin and do not fold or swing. Hands can pass through the body.
+- A held thing stays in its hand for the whole scene: it cannot be put down or passed on. There is no walk cycle.
 - Hair strands collide with the head but not with each other, and do not store twist.
 - The browser version needs WebGPU. The server version needs WebCodecs and a low-loss network.
 - Lip-sync is for rendered takes, in English, without a tongue. Live avatars have no lip-sync or face tracking yet;
