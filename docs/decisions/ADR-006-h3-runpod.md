@@ -1,6 +1,6 @@
 # ADR-006: Finish video with H3 reference-to-video, through fastvideo-rs on RunPod
 
-**Status:** Accepted; `shaded` gives live action that follows the performance. A photograph is not honoured yet · **Date:** 2026-12-27 · Supersedes ADR-005
+**Status:** Accepted; `shaded` gives live action that follows the performance. A photograph is honoured with the image fix of fastvideo-rs PR 311 · **Date:** 2026-12-27 · Supersedes ADR-005
 
 ## Context
 ADR-005 chose Wan2.1-Fun Control in upstream FastVideo. The target is now fastvideo-rs on RunPod. At commit
@@ -69,3 +69,16 @@ seed 7, 7 min 56 s, about $0.36.
 - fastvideo-rs lays out a video reference's text differently from h3-rs, which follows FastVideo. It writes every
   timestamp, then one vision block for the whole clip (`h3/presentation.rs`); h3-rs writes each timestamp before its own
   block (`h3-text/src/present.rs`). This is a defect, but not yet shown to be why the likeness is lost.
+
+Fourth GPU run (2027-01-01): the third run again, same inputs and seed, on a fastvideo-rs image that differs only by
+[PR 311](https://github.com/zaitrarrio/fastvideo-rs/pull/311). 10 min 40 s, about $0.48.
+
+| Variant | Head turn | Smile | Jaw | Blinks | Gaze | Look |
+|---|---|---|---|---|---|---|
+| `photo` | 0.997 | 0.994 | 0.971 | 0.940 | 0.814 | the photographed person; keeps the guide's dark backdrop and plain top |
+| `normal-photo` | 0.997 | 0.999 | 0.987 | 0.953 | 0.823 | the photographed person, in an invented outdoor setting with natural light |
+
+- The likeness was lost in fastvideo-rs, not in H3: its image encoder scrambled every reference picture. The video
+  timestamps found after the third run were one of five defects there.
+- Gaze is the weakest signal. `photo` fell from 0.948 to 0.814 and `normal-photo` rose from 0.335 to 0.823.
+- Until PR 311 is in the stable image, `--look` needs `FV_SERVE_IMAGE` set to an image that has it.
