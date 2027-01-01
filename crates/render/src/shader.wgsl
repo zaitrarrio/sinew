@@ -353,6 +353,11 @@ fn normal_value(n: vec3f) -> vec4f { return vec4f((g.view * vec4f(n, 0.0)).xyz *
   if (mode == 1u) { return depth_value(in.world); }
   if (mode == 2u) {
     var n = normalize(in.normal);
+    if (in.region == 1u || in.region == 2u) {
+      // Normals alone leave the eyes blank, so the iris is drawn black to show the gaze.
+      let gaze = select(g.gaze_r.xyz, g.gaze_l.xyz, in.region == 1u);
+      if (dot(n, qrot(g.head_q, gaze)) > cos(0.50)) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    }
     if (in.region >= 5u && dot(n, g.eye.xyz - in.world) < 0.0) { n = -n; }
     return normal_value(n);
   }

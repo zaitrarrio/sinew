@@ -95,8 +95,14 @@ pub fn run(
     stop: &AtomicBool,
 ) -> Result<()> {
     let [width, height] = stage.size;
-    let options =
-        Options { width, height, supersample: 1, shadow_size: 2048, hair_color: stage.demo.hair.color };
+    let options = Options {
+        width,
+        height,
+        supersample: 1,
+        shadow_size: 2048,
+        hair_color: stage.demo.hair.color,
+        bare: false,
+    };
     let mut live = Live::with_hair(stage.head.clone(), stage.hair.clone());
     let mut renderer =
         Renderer::new(&stage.device, &stage.queue, Capture::FORMAT, &stage.head, live.hair(), options);

@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use sinew_core::{
     asset::{Asset, Bundle},
     control::{Controls, Scene},
-    hair::{Rod, RodParams},
+    hair::{Kind, Rod, RodParams},
     head::{Geometry, Head},
     muscles::{self, Activations},
     sim::{DT, Profile, Sim, Take},
@@ -131,6 +131,16 @@ fn t5_hair_roots_never_leave_the_scalp() {
         }
     }
     assert!(moved > 2.0, "the scene barely moved the head, so this proved nothing");
+}
+
+#[test]
+fn a_bare_head_keeps_only_its_lashes() {
+    let take = Take::bake(head(), &scene(), Profile::LIVE).unwrap();
+    let count = |kind| take.hair.strands.iter().filter(|s| s.kind == kind).count();
+    let lashes = take.hair.strands.iter().filter(|s| s.is_lash()).count();
+    assert!(lashes > 100, "only {lashes} lashes");
+    assert!(lashes < count(Kind::Fixed), "brows were counted as lashes");
+    assert!(take.hair.strands.iter().all(|s| !s.is_lash() || s.kind == Kind::Fixed));
 }
 
 #[test]

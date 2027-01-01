@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use sinew_core::{
-    hair::{Hair, Kind, NODES},
+    hair::{Hair, Kind, NODES, Strand},
     head::Head,
     math::{V3, add, cos, cross, dot, norm, scale, sin, sub},
     sim::Frame,
@@ -68,6 +68,8 @@ pub struct Options {
     pub supersample: u32,
     pub shadow_size: u32,
     pub hair_color: V3,
+    /// Leave out scalp hair and brows, so a video model takes them from somewhere else. Lashes stay.
+    pub bare: bool,
 }
 
 type M4 = [[f32; 4]; 4];
@@ -248,11 +250,14 @@ impl Renderer {
         let fixed: Vec<[[f32; 4]; 2]> = (0..a.base.len())
             .map(|i| {
                 let (p, paint) = (a.base[i], a.paint[i]);
-                [[p[0], p[1], p[2], a.region[i] as f32], [paint[0], paint[1], hair.cover[i], 0.0]]
+                [
+                    [p[0], p[1], p[2], a.region[i] as f32],
+                    [paint[0], paint[1], if options.bare { 0.0 } else { hair.cover[i] }, 0.0],
+                ]
             })
             .collect();
-        let strands: Vec<GpuStrand> = hair
-            .strands
+        let shown: Vec<&Strand> = hair.strands.iter().filter(|s| !options.bare || s.is_lash()).collect();
+        let strands: Vec<GpuStrand> = shown
             .iter()
             .map(|s| GpuStrand {
                 tri: s.tri,
@@ -266,7 +271,7 @@ impl Renderer {
             })
             .collect();
         let rest: Vec<[f32; 4]> =
-            hair.strands.iter().flat_map(|s| s.rest.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
+            shown.iter().flat_map(|s| s.rest.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
 
         let globals = buffer(device, "globals", bytemuck::bytes_of(&Globals::zeroed()), U::UNIFORM);
         let verts = buffer(device, "vertices", &vec![0; a.base.len() * 32], U::STORAGE);
@@ -472,7 +477,7 @@ impl Renderer {
             index,
             ribbon,
             index_count: a.faces.len() as u32 * 3,
-            strand_count: hair.strands.len() as u32,
+            strand_count: shown.len() as u32,
             scene,
             shadow_group,
             shadow_view,

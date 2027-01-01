@@ -66,6 +66,9 @@ struct RenderArgs {
     /// beauty, depth, normal or id.
     #[arg(long, default_value = "beauty")]
     pass: Pass,
+    /// Leave out scalp hair and brows, for a video model that takes them from a photograph.
+    #[arg(long)]
+    bare: bool,
     #[arg(long, value_enum, default_value = "video")]
     quality: Quality,
     #[arg(long, default_value_t = 1280)]
@@ -114,6 +117,7 @@ fn render(asset: &Path, a: &RenderArgs) -> Result<()> {
         supersample: a.supersample,
         shadow_size: 3072,
         hair_color: scene.hair.color,
+        bare: a.bare,
     };
     let mut renderer = Renderer::new(&device, &queue, Capture::FORMAT, &head, &take.hair, options);
     let capture = Capture::new(&device, a.width, a.height);

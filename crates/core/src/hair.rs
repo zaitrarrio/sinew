@@ -435,6 +435,13 @@ pub struct Strand {
     pub tone: f32,
 }
 
+impl Strand {
+    /// Lashes carry no colour variation, which is how the hair shader tells them from brows.
+    pub fn is_lash(&self) -> bool {
+        self.kind == Kind::Fixed && self.tone == 0.0
+    }
+}
+
 struct Guide {
     tri: [u32; 3],
     bary: V3,

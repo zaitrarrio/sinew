@@ -1,5 +1,5 @@
-"""Pod lifecycle of finish.py, with a stand-in for fastvideo-rs's launcher. Spends nothing."""
-import os, pathlib, stat, sys, tempfile, unittest
+"""finish.py with stand-ins for fastvideo-rs's launcher and server. Spends nothing."""
+import json, os, pathlib, re, stat, struct, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -34,15 +34,15 @@ class PodTest(unittest.TestCase):
         return [line.split()[0] for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def test_pod_is_deleted_after_success(self):
-        with finish.Pod(self.repo, 45) as server:
+        with finish.Pod(self.repo, finish.MINUTES) as server:
             self.assertEqual((server.base, server.key), ("https://pod123-8000.proxy.runpod.net", "fvk-secret"))
         self.assertEqual(self.calls(), ["up", "down"])
-        self.assertIn("cap=2700 usd=2.6 volume=bz0ofkfx45 config=runpod-h3-ref2v.toml", self.log.read_text())
+        self.assertIn("cap=2580 usd=2.7 volume=bz0ofkfx45 config=runpod-h3-ref2v.toml", self.log.read_text())
 
     def test_pod_is_deleted_when_the_job_fails_or_is_interrupted(self):
         for error in (finish.Failure, KeyboardInterrupt):
             self.log.unlink(missing_ok=True)
-            with self.assertRaises(error), finish.Pod(self.repo, 45):
+            with self.assertRaises(error), finish.Pod(self.repo, finish.MINUTES):
                 raise error("stop")
             self.assertEqual(self.calls(), ["up", "down"])
 
@@ -50,19 +50,19 @@ class PodTest(unittest.TestCase):
         self.ping.side_effect = finish.urllib.error.URLError("502")
         clock = iter(range(0, 10_000_000, 400))
         with mock.patch.object(finish.time, "monotonic", lambda: next(clock)):
-            with self.assertRaises(finish.Failure), finish.Pod(self.repo, 45):
+            with self.assertRaises(finish.Failure), finish.Pod(self.repo, finish.MINUTES):
                 self.fail("the pod was never ready")
         self.assertEqual(self.calls(), ["up", "down"])
 
     def test_a_failed_delete_is_retried(self):
         with mock.patch.dict(os.environ, MODE="sticky"):
-            with finish.Pod(self.repo, 45):
+            with finish.Pod(self.repo, finish.MINUTES):
                 pass
         self.assertEqual(self.calls(), ["up", "down", "down"])
 
     def test_nothing_is_deleted_when_nothing_was_created(self):
         with mock.patch.dict(os.environ, MODE="refused"):
-            with self.assertRaises(finish.Failure), finish.Pod(self.repo, 45):
+            with self.assertRaises(finish.Failure), finish.Pod(self.repo, finish.MINUTES):
                 self.fail("no pod exists")
         self.assertEqual(self.calls(), ["up"])
 
@@ -70,7 +70,146 @@ class PodTest(unittest.TestCase):
         with self.assertRaisesRegex(finish.Failure, "FV_REPO"):
             finish.Pod(self.repo / "nowhere", 45)
         with mock.patch.dict(os.environ, RUNPOD_API_KEY=""), self.assertRaisesRegex(finish.Failure, "RUNPOD_API_KEY"):
-            finish.Pod(self.repo, 45)
+            finish.Pod(self.repo, finish.MINUTES)
+
+
+class MotionLengthTest(unittest.TestCase):
+    """fastvideo-rs trims a reference to 17n + 5 frames; send a length it keeps whole."""
+
+    def test_five_seconds_matches_the_124_frames_h3_returns(self):
+        self.assertEqual(finish.motion_frames(5, 9.0), 124)
+
+    def test_every_length_is_kept_whole_and_within_fifteen_seconds(self):
+        for seconds in range(5, 16):
+            frames = finish.motion_frames(seconds, 60)
+            self.assertEqual(frames % 17, 5, seconds)
+            self.assertLessEqual(frames, 15 * finish.FPS)
+
+    def test_it_never_runs_past_the_scene(self):
+        self.assertEqual(finish.motion_frames(5, 5.0), 107)
+
+    def test_a_short_scene_stays_above_two_seconds(self):
+        self.assertEqual(finish.motion_frames(5, 2.0), 48)
+
+
+class PromptTest(unittest.TestCase):
+    """The reference format of MiniMax's VIDEO_PROMPT_WRITING_GUIDE_ref_en.md."""
+
+    SECTIONS = ["subject_definitions", "summary", "retention_analysis", "detailed_description",
+                "overall_soundscape", "non_diegetic_music"]
+
+    def test_every_variant_has_the_guides_sections_in_order(self):
+        for name in finish.VARIANTS:
+            text = finish.direction(name, "A man in a knit sweater.")
+            self.assertEqual(re.findall(r"^(\w+):$", text, re.M), self.SECTIONS, name)
+            self.assertIn("A man in a knit sweater.", text)
+            self.assertIn("attribute_transfer", text)
+
+    def test_only_photo_variants_cite_the_picture(self):
+        for name, variant in finish.VARIANTS.items():
+            self.assertEqual("<Picture 1>" in finish.direction(name, "x"), variant.photo, name)
+
+    def test_hair_comes_from_the_photo_when_there_is_one(self):
+        self.assertIn("hair or bare scalp exactly as in <Picture 1>", finish.direction("photo", "x"))
+        self.assertNotIn("strands of hair", finish.direction("photo", "x"))
+        self.assertIn("strands of hair", finish.direction("shaded", "x"))
+
+    def test_a_photo_gives_the_person_and_not_the_framing(self):
+        for name in ("photo", "normal-photo"):
+            self.assertIn("Picture 1> is a portrait for likeness only", finish.direction(name, "x"))
+            self.assertIn("hairless", finish.direction(name, "x"))
+
+    def test_the_normal_map_is_explained_as_a_code_not_a_look(self):
+        self.assertIn("surface direction", finish.direction("normal", "x"))
+        self.assertNotIn("surface direction", finish.direction("shaded", "x"))
+
+
+class FakeServer:
+    def __init__(self, fail=()):
+        self.fail, self.uploads, self.requests = fail, [], []
+
+    def upload(self, path):
+        self.uploads.append(path.name)
+        return f"https://files/{path.name}"
+
+    def generate(self, app, request, limit):
+        self.requests.append(request)
+        if len(self.requests) in self.fail:
+            raise finish.Failure("the model refused")
+        return {"seed": request["seed"], "timings": {}}, b"video%d" % len(self.requests)
+
+
+class TakesTest(unittest.TestCase):
+    """Several variants on one rented GPU."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = pathlib.Path(temp.name)
+        self.photo = self.out / "look.png"
+
+    def run_takes(self, server, names):
+        finish.finish_takes(server, names, self.out, "a man", self.photo, 5, "480P", "turbo", 7)
+
+    def test_each_variant_sends_its_own_references(self):
+        server = FakeServer()
+        self.run_takes(server, ["shaded", "photo", "normal"])
+        sent = [(r["reference_video_urls"], r.get("reference_image_urls")) for r in server.requests]
+        self.assertEqual(sent, [(["https://files/motion.mp4"], None),
+                                (["https://files/motion-bare.mp4"], ["https://files/look.png"]),
+                                (["https://files/motion-normal.mp4"], None)])
+        self.assertEqual((self.out / "final-normal.mp4").read_bytes(), b"video3")
+        self.assertEqual(json.loads((self.out / "final-photo.json").read_text())["variant"], "photo")
+
+    def test_a_clip_is_uploaded_once(self):
+        server = FakeServer()
+        self.run_takes(server, ["photo", "normal-photo"])
+        self.assertEqual(server.uploads, ["motion-bare.mp4", "look.png", "motion-normal-bare.mp4"])
+
+    def test_one_variant_writes_final_mp4(self):
+        self.run_takes(FakeServer(), ["shaded"])
+        self.assertTrue((self.out / "final.mp4").is_file())
+
+    def test_a_failed_variant_does_not_cost_the_others(self):
+        with self.assertRaisesRegex(finish.Failure, "shaded: the model refused"):
+            self.run_takes(FakeServer(fail=[1]), ["shaded", "normal"])
+        self.assertTrue((self.out / "final-normal.mp4").is_file())
+        self.assertFalse((self.out / "final-shaded.mp4").exists())
+
+
+class GuideTest(unittest.TestCase):
+    def test_a_photo_is_never_paired_with_sinews_own_hair(self):
+        for name, variant in finish.VARIANTS.items():
+            self.assertEqual("--bare" in variant.render_args, variant.photo, name)
+        self.assertEqual(len({v.clip for v in finish.VARIANTS.values()}), len(finish.VARIANTS))
+
+    def test_a_portrait_is_padded_to_the_shape_of_the_video(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for size in ("300x300", "301x777", "900x200"):
+                photo, padded = pathlib.Path(temp, "in.png"), pathlib.Path(temp, "out.png")
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=s={size}",
+                                "-frames:v", "1", photo], check=True)
+                finish.widen(photo, padded)
+                header = padded.read_bytes()
+                self.assertEqual(struct.unpack(">II", header[16:24]), finish.LOOK_SIZE, size)
+
+
+class VariantChoiceTest(unittest.TestCase):
+    def test_a_photo_changes_the_default(self):
+        self.assertEqual(finish.chosen([], None), ["shaded"])
+        self.assertEqual(finish.chosen([], pathlib.Path("face.jpg")), ["photo"])
+
+    def test_a_photo_variant_needs_a_photo(self):
+        with self.assertRaisesRegex(finish.Failure, "--look"):
+            finish.chosen(["normal", "photo"], None)
+
+    def test_repeats_are_dropped(self):
+        self.assertEqual(finish.chosen(["normal", "shaded", "normal"], None), ["normal", "shaded"])
+
+
+class BudgetTest(unittest.TestCase):
+    def test_the_most_a_run_can_cost(self):
+        self.assertLessEqual(finish.MAX_USD_PER_HOUR * finish.MINUTES / 60, 1.95)
 
 
 if __name__ == "__main__":
