@@ -3,6 +3,8 @@
 
     perform.py takes/smile.py -o out                    # out/smile.json and out/smile.wav
     perform.py takes/smile.py -o out --voice espeak     # robotic, but needs no model
+    perform.py takes/drama.py --script                  # the lines and their direction, for recording
+    perform.py takes/drama.py --voice recorded:FOLDER   # performed to those recordings
 
 A take is a Python file with a function `take(voice)` that returns a `Take`. It runs as a program, so only
 run takes you trust.
@@ -34,6 +36,7 @@ VISEMES = {
     "round_tight": {"digastric": 0.12, "orbicularis_oris_peripheral": 0.80, "incisivus": 0.20},
     "rest": {},
 }
+SEALS = {"closed", "lip_teeth"}  # shapes that effort must not open
 # How hard a shape holds out against its neighbours. Lips must meet on p, b and m.
 INSISTENCE = {"closed": 6.0, "lip_teeth": 4.0, "w": 2.5, "round_tight": 2.0, "postalveolar": 1.8, "velar": 0.5,
               "alveolar": 0.7, "mid": 0.8, "rest": 0.6}
@@ -131,7 +134,8 @@ class Take:
         self.feelings = [(0.0, 0.0, {})]  # (time, seconds, muscles)
         self.looks, self.turns = [(0.0, 0.0, (0.0, 0.0))], [(0.0, 0.0, (0.0, 0.0, 0.0))]
         self.shots, self.stresses, self.breaths = [], [], []
-        self.mouth, self.lines = [], []  # (start, end, viseme) and (start, end)
+        self.mouth, self.lines = [], []  # (start, end, viseme, effort) and (start, end)
+        self.script = []
 
     @property
     def now(self):
@@ -166,8 +170,14 @@ class Take:
         self.pcm += bytes(2 * round(seconds * self.voice.rate))
         return self
 
-    def say(self, line, breath=0.35):
-        """Speak. *Starred* words are stressed with the brow and head."""
+    def say(self, line, breath=0.35, direct="", effort=1.0):
+        """Speak. *Starred* words are stressed with the brow and head.
+
+        `direct` tells whoever records the line how to play it, and so do sounds in brackets, such as [Sigh];
+        both only reach the script. `effort` opens the mouth further for a shout, or less for a whisper.
+        """
+        self.script.append({"line": line.replace("*", ""), "direct": direct})
+        line = re.sub(r"\[[^\]]*\]\s*", "", line)
         text, starred = "", []
         for i, part in enumerate(re.split(r"\*([^*]+)\*", line)):
             if "*" in part:
@@ -184,15 +194,15 @@ class Take:
         quiet = None
         for a, b, sound in speech.phones:
             if quiet is not None and a - quiet > 0.08:
-                self.mouth.append((start + quiet, start + a, "rest"))
+                self.mouth.append((start + quiet, start + a, "rest", 1.0))
             quiet = b
             plain = sound.strip("ˈˌː").replace("ː", "")
             shape = SOUNDS.get(plain) or SOUNDS.get(plain[:1]) or "mid"
             if isinstance(shape, tuple):
                 cut = a + (b - a) * 0.55
-                self.mouth += [(start + a, start + cut, shape[0]), (start + cut, start + b, shape[1])]
+                self.mouth += [(start + a, start + cut, shape[0], effort), (start + cut, start + b, shape[1], effort)]
             else:
-                self.mouth.append((start + a, start + b, shape))
+                self.mouth.append((start + a, start + b, shape, 1.0 if shape in SEALS else effort))
         self.stresses += [start + at for at in speech.stresses]
         self.lines.append((start + speech.phones[0][0], start + quiet))
         self.pcm += speech.pcm
@@ -206,14 +216,14 @@ class Take:
         talking = max((bump(a - 0.12, a, b, b + 0.16, t) for a, b in self.lines), default=0.0)
         total, pull = 0.0, {}
         if talking:
-            for a, b, shape in self.mouth:
+            for a, b, shape, effort in self.mouth:
                 if a - 0.25 < t < b + 0.25:
                     middle, half = (a + b) / 2 - 0.02, max((b - a) / 2, 0.03)  # lips lead the sound a little
                     away = (t - middle) / (half * REACH.get(shape, 1.15))
                     weight = INSISTENCE.get(shape, 1.0) * math.exp(-away * away)
                     total += weight
                     for muscle, x in VISEMES[shape].items():
-                        pull[muscle] = pull.get(muscle, 0.0) + weight * x
+                        pull[muscle] = pull.get(muscle, 0.0) + weight * x * effort
         return {m: x / total * talking for m, x in pull.items()} if total > 1e-9 else {}, talking
 
     def _feeling(self, t):
@@ -329,16 +339,20 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("take", type=pathlib.Path)
     p.add_argument("-o", "--out", type=pathlib.Path, default=pathlib.Path("out"), help="folder to write to")
-    p.add_argument("--voice", default="kokoro", help="kokoro, kokoro:af_heart or espeak")
+    p.add_argument("--voice", default="kokoro", help="kokoro, kokoro:af_heart, espeak or recorded:FOLDER")
+    p.add_argument("--script", action="store_true", help="only print the lines and their direction, as JSON")
     a = p.parse_args()
     if not a.take.is_file():
         raise Failure(f"{a.take} does not exist")
     direct = runpy.run_path(str(a.take)).get("take")
     if not callable(direct):
         raise Failure(f"{a.take} has no function take(voice)")
-    take = direct(voices.load(a.voice))
+    take = direct(voices.Espeak() if a.script else voices.load(a.voice))
     if not isinstance(take, Take):
         raise Failure(f"take(voice) in {a.take} must return its Take")
+    if a.script:
+        print(json.dumps(take.script, indent=2, ensure_ascii=False))
+        return
     stem = a.out / a.take.stem
     scene = take.write(stem)
     keys = sum(map(len, scene["muscles"].values()))

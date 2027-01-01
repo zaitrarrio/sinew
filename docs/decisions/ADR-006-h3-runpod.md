@@ -24,7 +24,7 @@ optional photograph as Picture 1, on `minimax/h3-turbo/reference-to-video`.
 ## Consequences
 - H3 follows the clip as a reference. Timing and expression should carry over, but nothing locks them per frame.
 - fastvideo-rs was validated on a GPU with image references only. The first run here is also the first with video.
-- H3 returns audio. There is no speech to match, so replace the soundtrack.
+- H3 returns audio. Replace the soundtrack; for a take that speaks, see the fifth run.
 - If expressions drift, the next step is per-frame control: port the 48-channel Fun Control input to fastvideo-rs.
 
 ## First GPU run (2027-01-01)
@@ -85,3 +85,23 @@ the two differ by more than that fix. 10 min 40 s, about $0.48.
 - PR 311 is in fastvideo-rs images from `tools-v0.1.112` on. `tools/finish.py` sets no image, and the launcher then
   boots `:cuda`, the newest `main` build (not `stable`), so `--look` needs no `FV_SERVE_IMAGE`. That build has not
   been run on a GPU; the fourth run used one from the PR's branch.
+
+Fifth GPU run (2027-01-01): speech. `takes/drama.py` with directed Ming-3.0-tts recordings, 12.25 s, 480P, turbo, seed 7,
+`shaded`, on `:cuda` (sha256:17ad3fda, the first GPU run of that build here). Pod 19 min 8 s, about $0.86; 450 s and 433 s a
+clip, of which about 300 s is denoising. One seed each.
+
+| Given to H3 | What came back |
+|---|---|
+| clip with its soundtrack, and the words in the prompt | all four lines spoken, in a close copy of the voice; tears, a shout |
+| the same clip silent, "does not speak" | the same acting, 0.6 to 0.8 s early from line 2 on, so out of sync with the recording |
+
+- **H3 keeps the timing inside a phrase and may stretch the pauses.** Lines 1 and 2 came back at the same instant (within
+  20 ms at most sounds). It then held a pause 0.95 s longer, and lines 3 and 4 followed 0.95 and 0.83 s late.
+- **The whole performance moves with the voice.** Once that is allowed for, correlation with the clip is 0.90 and 0.89 for the
+  lips (lines 1 and 2, then 3 and 4), 0.97 for head turn, 0.98 for tilt and 0.94 to 0.96 for raised brows. Blinks (0.58, 0.66)
+  and gaze (0.77, 0.47) are weak.
+- **The picture runs early:** the lips by 1.25 to 1.5 frames here, and by one frame in the first run.
+- `finish.py` therefore finds each phrase of the recording in H3's sound, moves it there and a frame earlier, and puts that on
+  the picture. The lips then met on all 7 p, b and m sounds, as they do in Sinew's own render; with H3's sound, on 5.
+- The silent clip left the guide's timing although 5 s clips had not. Length is a likely cause, but was not tested. Without
+  speech in H3's sound, nothing shows `finish.py` how far to move the recording.

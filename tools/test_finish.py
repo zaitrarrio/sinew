@@ -1,5 +1,6 @@
 """finish.py with stand-ins for fastvideo-rs's launcher and server. Spends nothing."""
-import json, os, pathlib, re, stat, struct, subprocess, sys, tempfile, unittest
+import array, io, json, math, os, pathlib, random, re, stat, struct, subprocess, sys, tempfile, unittest, wave
+from contextlib import redirect_stdout
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -123,6 +124,20 @@ class PromptTest(unittest.TestCase):
         self.assertIn("surface direction", finish.direction("normal", "x"))
         self.assertNotIn("surface direction", finish.direction("shaded", "x"))
 
+    def test_speech_is_quoted_and_its_sound_reused(self):
+        line = "<Subject 1> (S1) whispers, <d>[English] Nobody wrote this smile.</d>"
+        for name in finish.VARIANTS:
+            text = finish.direction(name, "x", line)
+            self.assertEqual(re.findall(r"^(\w+):$", text, re.M), self.SECTIONS, name)
+            shot = text.split("detailed_description:")[1].split("overall_soundscape:")[0]
+            self.assertIn(line, shot)
+            self.assertNotIn("does not speak", text)
+            self.assertIn("[reference generation + audio reuse]", text)
+            self.assertIn("<Audio 1>: fully_copy - ", text)
+        silent = finish.direction("shaded", "x")
+        self.assertIn("does not speak", silent)
+        self.assertNotIn("Audio", silent)
+
 
 class FakeServer:
     def __init__(self, fail=()):
@@ -169,6 +184,67 @@ class TakesTest(unittest.TestCase):
     def test_one_variant_writes_final_mp4(self):
         self.run_takes(FakeServer(), ["shaded"])
         self.assertTrue((self.out / "final.mp4").is_file())
+
+    def test_phrases_move_to_where_h3_speaks_them(self):
+        """H3 kept the first phrase in place and held a pause of 0.9 s more before the second."""
+        rate, noise = 16_000, random.Random(5)
+        phrase = lambda n: [round(9000 * abs(math.sin(i / rate * math.tau * n)) * noise.uniform(-1, 1))
+                            for i in range(round(0.8 * rate))]
+        one, two, quiet = phrase(2.2), phrase(3.7), lambda s: [0] * round(s * rate)
+
+        def write(name, values):
+            with wave.open(str(self.out / name), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(array.array("h", values).tobytes())
+            return self.out / name
+
+        take = write("take.wav", quiet(0.5) + one + quiet(0.5) + two + quiet(1.5))
+        again = [round(x * 0.5 + noise.gauss(0, 60)) for x in quiet(0.5) + one + quiet(1.4) + two + quiet(0.6)]
+        shifts = finish.retime(take, write("h3.wav", again), self.out / "fitted.wav")
+        self.assertAlmostEqual(shifts[0], 0.0, delta=0.011)
+        self.assertAlmostEqual(shifts[1], 0.9, delta=0.011)
+        for (*_, moved, like), shift in zip(finish.placed(take, self.out / "fitted.wav"), shifts):
+            self.assertGreater(like, 0.95)
+            self.assertAlmostEqual(moved, shift - 1 / 24, delta=0.006)  # the picture runs a frame early
+        sound = finish.samples(self.out / "fitted.wav", rate)
+        loud = lambda a, b: max(abs(x) for x in sound[round(a * rate):round(b * rate)])
+        self.assertGreater(loud(0.6, 1.2), 4000)
+        self.assertLess(loud(1.4, 2.6), 50)
+        self.assertGreater(loud(2.8, 3.4), 4000)
+
+        with redirect_stdout(io.StringIO()) as said:  # H3 stayed silent
+            self.assertEqual(finish.retime(take, write("h3.wav", quiet(4)), self.out / "same.wav"), [0.0])
+        self.assertIn("did not speak", said.getvalue())
+        babble = [round(4000 * abs(math.sin(i / rate * math.tau * 1.3) * math.sin(i / rate * 9)) * noise.uniform(-1, 1))
+                  for i in range(4 * rate)]
+        with redirect_stdout(io.StringIO()):  # or made some other sound
+            self.assertEqual(finish.retime(take, write("h3.wav", babble), self.out / "same.wav"), [0.0])
+
+    def test_the_result_carries_the_takes_sound_and_keeps_h3s_beside_it(self):
+        tone = lambda hz, path, *more: subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"sine={hz}:d=1", *more, path], check=True)
+        video, sound = self.out / "v.mp4", self.out / "s.wav"
+        tone(300, video, "-f", "lavfi", "-i", "testsrc=s=64x64:r=24:d=2")
+        tone(3000, sound)
+        server = FakeServer()
+        server.generate = lambda app, request, limit: (server.requests.append(request) or {}, video.read_bytes())
+        finish.finish_takes(server, ["shaded"], self.out, "a man", None, 5, "480P", "turbo", 7, sound, "<d>hello</d>")
+        self.assertIn("<d>hello</d>", server.requests[0]["prompt"])
+        self.assertEqual((self.out / "final-h3.mp4").read_bytes(), video.read_bytes())
+
+        def crossings(path):
+            pcm = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", path, "-t", "0.9", "-f", "s16le", "-ac", "1",
+                                  "-ar", "16000", "-"], check=True, capture_output=True).stdout
+            samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+            return sum(a < 0 <= b for a, b in zip(samples, samples[1:])) / (len(samples) / 16000)
+
+        self.assertAlmostEqual(crossings(self.out / "final.mp4"), 3000, delta=150)
+        frames = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v", "-show_entries",
+                                 "stream=nb_read_packets", "-of", "csv=p=0", self.out / "final.mp4"],
+                                check=True, capture_output=True, text=True).stdout
+        self.assertEqual(int(frames.strip().strip(",")), 48)
 
     def test_a_failed_variant_does_not_cost_the_others(self):
         with self.assertRaisesRegex(finish.Failure, "shaded: the model refused"):

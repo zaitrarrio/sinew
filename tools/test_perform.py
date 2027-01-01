@@ -1,5 +1,5 @@
-"""Tests P1 to P8 from docs/TDD-002-performance.md. P7 is skipped unless `task voice` has been run."""
-import io, math, pathlib, subprocess, sys, tempfile, unittest, unittest.mock, wave
+"""Tests P1 to P10 from docs/TDD-002-performance.md. P7 and P10 are skipped unless `task voice -- --align` has run."""
+import difflib, io, math, pathlib, subprocess, sys, tempfile, unittest, unittest.mock, wave
 from contextlib import redirect_stdout
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -87,6 +87,23 @@ class PerformTest(unittest.TestCase):
                 with self.subTest(sound=sound, at=middle):
                     self.assertLess(min(mouth.jaw(t) for t in frames), 0.05)
 
+    def test_effort_opens_vowels_and_not_closures(self):
+        opening = {}
+        for effort in (0.6, 1.0, 1.6):
+            mouth = Mouth(Take(Spelled()).say("ɑ p ɑ b æ m ɑ", breath=0, effort=effort).compile())
+            opening[effort] = max(mouth.jaw(0.2 + j / 100) for j in range(11))
+            for middle in (0.15, 0.35, 0.55):
+                frames = [f / 24 for f in range(17) if abs(f / 24 - middle) < 1 / 24]
+                self.assertLess(min(mouth.jaw(t) for t in frames), 0.05, effort)
+        self.assertLess(opening[0.6] + 0.1, opening[1.0])
+        self.assertLess(opening[1.0] + 0.1, opening[1.6])
+
+    def test_the_script_has_what_the_voice_must_not_read(self):
+        take = Take(Spelled()).say("[Sigh] m *ɑ* m", direct="a whisper")
+        self.assertEqual(take.script, [{"line": "[Sigh] m ɑ m", "direct": "a whisper"}])
+        self.assertEqual([shape for *_, shape, _ in take.mouth], ["closed", "open", "closed"])
+        self.assertAlmostEqual(take.stresses[0] - take.lines[0][0], 0.1, places=3)
+
     def test_the_mouth_closes_in_a_pause(self):
         mouth = Mouth(Take(Spelled()).say("ɑ ɑ . . . . ɑ ɑ", breath=0).compile())
         self.assertGreater(mouth.jaw(0.1), 0.3)
@@ -163,6 +180,8 @@ class PerformTest(unittest.TestCase):
             Take(Spelled()).compile()
         with self.assertRaisesRegex(voice.Failure, "unknown voice festival"):
             voice.load("festival")
+        with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(voice.Failure, "no .wav files"):
+            voice.load(f"recorded:{folder}")
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(voice.Failure, "task voice"):
             voice.Kokoro(folder=pathlib.Path(folder))
 
@@ -228,6 +247,77 @@ class VoiceTest(unittest.TestCase):
                 print(f"{name}: sound {best:+d} ms from its phonemes, correlation {fit[best]:.2f}")
                 self.assertLessEqual(abs(best), 20)
                 self.assertGreater(fit[best], 0.5)
+
+
+class RecordedTest(unittest.TestCase):
+    """Another voice's lines stand in for an actor's: their true times are known."""
+
+    def setUp(self):
+        try:
+            self.actor = voice.Kokoro("af_heart", speed=0.85)
+            voice.Aligner()
+        except voice.Failure as e:
+            self.skipTest(str(e))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+
+    def record(self, name, pcm, channels=1, rate=None):
+        with wave.open(str(self.folder / name), "wb") as w:
+            w.setnchannels(channels)
+            w.setsampwidth(2)
+            w.setframerate(rate or self.actor.rate)
+            w.writeframes(pcm)
+
+    def test_p10_phonemes_are_found_in_a_recording(self):
+        lines = VoiceTest.LINES + ["Bob put a big pumpkin pie by the pub, and my mom popped up to grab it."]
+        truth = [self.actor.say(line) for line in lines]
+        for i, speech in enumerate(truth):
+            self.record(f"{i}.wav", speech.pcm)
+        actor, misses, total = voice.load(f"recorded:{self.folder}"), [], 0
+        for line, want in zip(lines, truth):
+            got = actor.say(line, [(0, 3)])
+            self.assertEqual(len(got.stresses), 1)
+            for (a, b, _), (c, _, _) in zip(got.phones, got.phones[1:]):
+                self.assertLess(a, b)
+                self.assertLessEqual(b, c + 1e-6)
+            names = [[s for *_, s in speech.phones] for speech in (want, got)]
+            for i, j, n in difflib.SequenceMatcher(None, *names, autojunk=False).get_matching_blocks():
+                misses += [abs(got.phones[j + k][0] - want.phones[i + k][0]) * 1000 for k in range(n)]
+            total += len(want.phones)
+        misses.sort()
+        middle, most = misses[len(misses) // 2], misses[int(len(misses) * 0.9)]
+        print(f"recorded: {len(misses)} of {total} phonemes, half within {middle:.0f} ms, 90% within {most:.0f} ms")
+        self.assertGreater(len(misses), 0.9 * total)
+        self.assertLess(middle, 25)
+        self.assertLess(most, 1000 / 24)
+        with self.assertRaisesRegex(voice.Failure, "the folder has only 4"):
+            actor.say("One more.")
+
+    def test_a_sigh_before_the_line_opens_the_mouth_and_moves_nothing_else(self):
+        np, line = self.actor.np, "The hard part was never the face."
+        pcm = self.actor.say(line).pcm
+        sigh = np.random.default_rng(1).normal(0, 900, 12_000).astype("<i2").tobytes()
+        self.record("0.wav", pcm)
+        self.record("1.wav", bytes(4_800) + sigh + bytes(14_400) + pcm)  # 0.1 s, half a second of breath, 0.3 s
+        actor = voice.Recorded(self.folder)
+        plain, sighed = actor.say(line).phones, actor.say(line).phones
+        self.assertEqual(sighed[0][2], "h")
+        self.assertAlmostEqual(sighed[0][1] - sighed[0][0], 0.5, delta=0.05)
+        self.assertEqual([s for *_, s in sighed[1:]], [s for *_, s in plain])
+        gap = [b[0] - a[0] for a, b in zip(plain, sighed[1:])]
+        self.assertLess(max(gap) - min(gap), 0.045)
+
+    def test_a_wrong_recording_is_refused(self):
+        self.record("0.wav", self.actor.say("Zoe chose a house with a fresh green fence.").pcm)
+        with self.assertRaisesRegex(voice.Failure, "does not sound like 'The hard part"):
+            voice.Recorded(self.folder).say("The hard part was never the face.")
+        self.record("0.wav", bytes(96_000))
+        with self.assertRaisesRegex(voice.Failure, "does not sound like"):
+            voice.Recorded(self.folder).say("The hard part was never the face.")
+        self.record("0.wav", bytes(96_000), channels=2)
+        with self.assertRaisesRegex(voice.Failure, "16-bit mono"):
+            voice.Recorded(self.folder)
 
 
 if __name__ == "__main__":

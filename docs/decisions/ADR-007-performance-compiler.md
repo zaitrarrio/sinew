@@ -37,7 +37,8 @@ Nothing in the renderer, the live paths or the scene format changes.
   script is quicker to change. Port it when live speech is needed.
 - **Audio-driven face models:** learned motion, but they output shapes or video instead of muscles, and the
   result cannot be directed or edited.
-- **Forced alignment of any recording:** the way to support a real actor's voice. It can be added as another voice.
+- **Forced alignment of any recording:** rejected as the default, because a voice that reports its own times is exact.
+  Added on 2027-01-01 for recorded lines; see ADR-008.
 
 ## Consequences
 - A take is a program. Run only takes you trust.
