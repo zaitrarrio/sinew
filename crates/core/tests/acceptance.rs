@@ -54,7 +54,12 @@ fn t1_rig_matches_metas_model_within_a_hundredth_of_a_millimetre() {
 fn t2_every_muscle_drives_known_shapes_and_mirrors() {
     let asset = head().asset.clone();
     for (id, name) in muscles::names().enumerate() {
-        let mut a = Activations::default();
+        let mut start = Activations::default();
+        if name.starts_with("orbicularis_oris_closing") {
+            start.set("digastric", 1.0).unwrap(); // closing the lips only shows against an open jaw
+        }
+        let before = muscles::shape_weights(&start, &asset.expressions);
+        let mut a = start;
         a.0[id] = 1.0;
         let w = muscles::shape_weights(&a, &asset.expressions);
         assert!(w.iter().all(|x| (0.0..=1.0).contains(x)), "{name} leaves 0..1");
@@ -62,9 +67,9 @@ fn t2_every_muscle_drives_known_shapes_and_mirrors() {
             assert!(w[asset.expression("jawDrop").unwrap()] == 0.0);
             continue;
         }
-        assert!(w.iter().any(|x| *x > 0.0), "{name} does nothing");
+        assert!(w != before, "{name} does nothing");
         if let Some(base) = name.strip_suffix("_L") {
-            let mut b = Activations::default();
+            let mut b = start;
             b.0[muscles::index(&format!("{base}_R")).unwrap()] = 1.0;
             let m = muscles::shape_weights(&b, &asset.expressions);
             assert_eq!(w.iter().sum::<f32>(), m.iter().sum::<f32>(), "{base} is lopsided");
@@ -84,6 +89,42 @@ fn t2_antagonists_oppose() {
     a.set("levator_palpebrae", 1.0).unwrap();
     a.set("orbicularis_oculi_palpebral", 1.0).unwrap();
     assert_eq!(muscles::shape_weights(&a, &ex)[at("upperLidRaiser_L")], 0.0);
+}
+
+#[test]
+fn t2_closing_the_lips_never_pushes_them_through_each_other() {
+    /// Generated mouth lining, from the region table in tools/convert.py. It starts with the lip rim.
+    const CAVITY: u32 = 5;
+    let h = head();
+    let a = &h.asset;
+    let jaw = a.expression("jawDrop").unwrap();
+    let first = a.region.iter().position(|r| *r == CAVITY).unwrap();
+    let mut open = h.neutral.clone();
+    a.shapes.add(a.identity_count + jaw, 1.0, &mut open);
+    // The rim at the midline: the upper lip stays when the jaw drops and the lower one follows it.
+    let drop = |i: &usize| h.neutral[*i][1] - open[*i][1];
+    let rim = (first..first + 80).filter(|i| h.neutral[*i][0].abs() < 0.45 && h.neutral[*i][2] > 11.0);
+    let (upper, lower) = (
+        rim.clone().min_by(|x, y| drop(x).total_cmp(&drop(y))).unwrap(),
+        rim.max_by(|x, y| drop(x).total_cmp(&drop(y))).unwrap(),
+    );
+    let gap = |digastric: f32, closing: f32| {
+        let mut act = Activations::default();
+        act.set("digastric", digastric).unwrap();
+        act.set("orbicularis_oris_closing", closing).unwrap();
+        let mut g = Geometry::default();
+        h.evaluate(&muscles::shape_weights(&act, &a.expressions), &[0.0; 6], &mut g);
+        g.positions[upper][1] - g.positions[lower][1]
+    };
+    let rest = gap(0.0, 0.0);
+    assert!(gap(0.6, 0.0) > rest + 1.0, "the jaw must open the mouth");
+    assert!(gap(0.6, 0.6) < gap(0.6, 0.0) - 1.0, "closing must work against an open jaw");
+    for jaw in [0.0, 0.2, 0.5, 1.0] {
+        for closing in [0.3, 0.75, 1.0] {
+            let g = gap(jaw, closing);
+            assert!(g > rest - 0.1, "jaw {jaw}, closing {closing}: gap {g:.2} cm, at rest {rest:.2}");
+        }
+    }
 }
 
 #[test]

@@ -12,7 +12,8 @@ Named muscles (paired muscles have `_L` and `_R`) map to shapes through a sparse
 
 - **Activation dynamics:** first-order, 15 ms rise and 50 ms fall (typical Hill-type constants).
 - **Antagonists:** masseter opposes jaw opening, and orbicularis oculi overrides levator palpebrae.
-- **Limits:** every shape weight stays within 0..1.
+- **Limits:** every shape weight stays within 0..1. The `lipsToward` shapes offset an open jaw, so they never
+  exceed `jawDrop`; without that limit the lower lip passes through the upper.
 
 ## Consequences
 - This is muscle-*driven*, not muscle-*simulated*: no fibre forces, volume or sliding tissue.
