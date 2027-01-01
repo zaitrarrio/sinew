@@ -6,6 +6,9 @@ vars:
   MHR_DIR: "{{.ROOT_DIR}}/.cache/mhr"
   BINDGEN: "0.2.131"
   SCENE: '{{.SCENE | default "scenes/hello.json"}}'
+  TAKE: '{{.TAKE | default "takes/smile.py"}}'
+  VOICE_PYTHON:
+    sh: test -x .cache/voice/bin/python && echo .cache/voice/bin/python || echo python3
 
 tasks:
   default:
@@ -44,13 +47,14 @@ tasks:
       - pnpm --dir web typecheck
 
   test:
-    desc: Run unit and acceptance tests (T1 to T9)
+    desc: Run unit and acceptance tests (T1 to T9, P1 to P9)
     deps: [wasm, native]
     cmds:
       - cargo test --workspace --locked
       - pnpm --dir web test
       - node e2e/fingerprint.mjs
       - python3 tools/test_finish.py
+      - "{{.VOICE_PYTHON}} tools/test_perform.py"
 
   test:e2e:
     desc: Drive both live modes in Chrome (T10, T11). Needs Python with playwright, numpy and opencv
@@ -99,6 +103,23 @@ tasks:
     deps: [native]
     cmds:
       - target/release/sinew render {{.SCENE}} -o out/{{base .SCENE | trimSuffix ".json"}}.mp4 {{.CLI_ARGS}}
+
+  voice:
+    desc: Download the Kokoro voice for `task perform`, 330 MB (needs espeak-ng)
+    cmds:
+      - python3 -m venv .cache/voice
+      - .cache/voice/bin/pip install -q numpy==2.6.0 onnxruntime==1.32.0
+      - .cache/voice/bin/python tools/voice.py
+
+  perform:
+    desc: Turn a take into a talking video - task perform TAKE=takes/smile.py (run `task voice` first)
+    deps: [native]
+    vars:
+      OUT: out/{{base .TAKE | trimSuffix ".py"}}
+    cmds:
+      - "{{.VOICE_PYTHON}} tools/perform.py {{.TAKE}} -o out {{.CLI_ARGS}}"
+      - target/release/sinew render {{.OUT}}.json -o {{.OUT}}-silent.mp4
+      - ffmpeg -v error -y -i {{.OUT}}-silent.mp4 -i {{.OUT}}.wav -c:v copy -c:a aac -b:a 160k -movflags +faststart {{.OUT}}.mp4
 
   proxies:
     desc: Render depth, normal and ID videos to guide a video model
