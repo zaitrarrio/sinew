@@ -1,6 +1,6 @@
 # ADR-006: Finish video with H3 reference-to-video, through fastvideo-rs on RunPod
 
-**Status:** Accepted; first GPU run 2027-01-01 followed the motion but kept the 3D look · **Date:** 2026-12-27 · Supersedes ADR-005
+**Status:** Accepted; `shaded` gives live action that follows the performance. A photograph is not honoured yet · **Date:** 2026-12-27 · Supersedes ADR-005
 
 ## Context
 ADR-005 chose Wan2.1-Fun Control in upstream FastVideo. The target is now fastvideo-rs on RunPod. At commit
@@ -36,10 +36,22 @@ optional photograph as Picture 1, on `minimax/h3-turbo/reference-to-video`.
   skin and light. The prompt's "none of its rendered look" and "knit sweater" had no effect.
 - Per-frame control is therefore not the next problem; separating performance from appearance is.
 
-## Separating performance from appearance (2027-01-01, not yet run on a GPU)
+## Separating performance from appearance (2027-01-01)
 - The prompt now follows MiniMax's reference-prompt format (`VIDEO_PROMPT_WRITING_GUIDE_ref_en.md`): `<Video 1>` is
   framing and timing, the acting is an `attribute_transfer`, and the person is a separate subject.
 - `--try` picks what H3 is given and can be repeated, so one pod compares several: `shaded`, `photo` (shaded plus a
   photograph), `normal` (the surface-normal pass, which has no skin, light or cloth to copy) and `normal-photo`.
 - The normal pass has blank eyes, so it cannot carry gaze. If `normal` wins, the guide pass needs irises.
 - A variant that fails does not stop the others, and each result is saved as it arrives.
+
+Second GPU run (2027-01-01): three variants on one pod, 480P, turbo, seed 7. 9 min 56 s, about $0.45, 119 to 126 s a clip.
+Correlation is at the best lag against the motion clip, one seed each.
+
+| Variant | Head turn | Smile | Jaw | Blinks | Gaze | Look |
+|---|---|---|---|---|---|---|
+| `shaded` | 0.995 | 0.999 | 0.996 | 0.954 | 0.963 | live action: real skin, stubble, ribbed sweater; render's light and framing kept |
+| `normal` | 0.997 | 0.998 | 0.988 | 0.918 | 0.743 | live action in an invented room; dark, painted-looking brows |
+| `photo` | 0.996 | 0.966 | 0.967 | 0.851 | 0.946 | photograph ignored: render's hair and brows, framing far too tight |
+
+- The prompt format was the fix. `shaded` is the default and the same clip that came back as a 3D copy before.
+- `photo` is not usable: the shaded clip's own face and hair win over the picture.
