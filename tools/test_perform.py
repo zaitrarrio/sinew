@@ -1,4 +1,4 @@
-"""Tests P1 to P10 from docs/TDD-002-performance.md. P7 and P10 are skipped unless `task voice -- --align` has run."""
+"""Tests P1 to P14 from docs/TDD-002-performance.md. P7 and P10 are skipped unless `task voice -- --align` has run."""
 import difflib, io, math, pathlib, subprocess, sys, tempfile, unittest, unittest.mock, wave
 from contextlib import redirect_stdout
 
@@ -116,6 +116,9 @@ class PerformTest(unittest.TestCase):
         take = Take(Spelled(), hair={"top": 7}).camera(distance=50)
         for name in perform.FEELINGS:
             take.feel(name).look(20, -10).hold(0.3)
+            take.mask(name).hold(0.1).unmask()
+        for name in perform.REACTIONS:
+            take.react(name).hold(0.3)
         take.say("*" + " ".join(perform.SOUNDS) + "*").camera(distance=60).camera(distance=40)
         with tempfile.TemporaryDirectory() as folder:
             take.write(pathlib.Path(folder) / "all")
@@ -135,6 +138,78 @@ class PerformTest(unittest.TestCase):
         self.assertGreater(value(left, 0.9), value(right, 0.9) + 0.4)
         self.assertGreater(min(value(left, 2), value(right, 2)), 0.7)
         self.assertLess(abs(value(left, 2) - value(right, 2)), 0.2 * value(left, 2))
+
+    def test_p11_a_cue_lands_on_its_word(self):
+        take = Take(Spelled())
+        take.say("m ɑ {one} m ɑ *m {two}ɑ* d ɑ{three}", breath=0.5, one=lambda: take.look(10),
+                 two=lambda: take.feel("joy"), three=lambda: take.head(bend=5).beat("over"))
+        self.assertEqual([round(t, 3) for t, *_ in take.looks[1:]], [0.7])
+        self.assertEqual([round(t, 3) for t, *_ in take.feelings[1:]], [1.0])
+        self.assertEqual([round(t, 3) for t, *_ in take.turns[1:]], [1.3])
+        self.assertEqual([round(t, 3) for t in take.stresses], [0.9])
+        self.assertEqual(take.beats, [(1.3, "over")])
+        self.assertEqual(take.script[0]["line"], "m ɑ m ɑ m ɑ d ɑ")
+        self.assertAlmostEqual(take.now, 1.3, places=3)
+        plain = Take(Spelled()).say("m ɑ m ɑ *m ɑ* d ɑ", breath=0.5)
+        self.assertEqual(take.mouth, plain.mouth)
+
+    def test_p12_a_mask_hides_the_mouth_and_not_the_brow(self):
+        face = lambda take, t, m: value(take.compile()["muscles"].get(m), t)
+        bare = Take(Spelled()).feel("sad").hold(3)
+        hidden = Take(Spelled()).feel("sad").mask("warm").hold(3)
+        for muscle, low, high in (("depressor_anguli_oris_L", 0.0, 0.4), ("frontalis_medial_L", 0.7, 1.01)):
+            share = face(hidden, 2, muscle) / face(bare, 2, muscle)
+            self.assertGreaterEqual(share, low, muscle)
+            self.assertLess(share, high, muscle)
+        smile = Take(Spelled()).feel("warm").hold(3)
+        self.assertGreater(face(hidden, 2, "zygomaticus_major_L"), 0.9 * face(smile, 2, "zygomaticus_major_L"))
+        self.assertLess(face(hidden, 2, "orbicularis_oculi_orbital_L"),  # the eyes do not smile
+                        0.4 * face(smile, 2, "orbicularis_oculi_orbital_L"))
+        cracked = Take(Spelled()).feel("sad").mask("warm").hold(1).unmask(over=0.5).hold(2)
+        for muscle in ("depressor_anguli_oris_L", "frontalis_medial_L"):
+            self.assertAlmostEqual(face(cracked, 2.5, muscle), face(bare, 2.5, muscle), delta=0.02)
+        self.assertLess(face(cracked, 2.5, "zygomaticus_major_L"), 0.02)
+
+    def test_p13_reactions_pass_and_leave_the_lips_to_speech(self):
+        line = "ɑ p ɑ b æ m ɔ b aɪ m ɑ"
+        for name in perform.REACTIONS:
+            with self.subTest(name):
+                still = Take(Spelled()).hold(4).compile()
+                moved = Take(Spelled()).hold(0.5).react(name).hold(3.5).compile()
+                turned = lambda k, t: abs(value(moved["head"][k], t) - value(still["head"][k], t))
+                change = lambda t: (sum(abs(value(keys, t)) for keys in moved["muscles"].values())
+                                    + sum(turned(k, t) for k in still["head"]))
+                self.assertGreater(max(change(0.5 + i / 20) for i in range(40)), 0.25)
+                self.assertLess(change(3.5), 0.15)
+                take = Take(Spelled()).react(name)
+                mouth = Mouth(take.say(line, breath=0).compile())
+                for i, sound in enumerate(line.split()):
+                    if sound in "pbm":
+                        frames = [f / 24 for f in range(27) if i / 10 <= f / 24 < i / 10 + 0.1]
+                        self.assertLess(min(mouth.jaw(t) for t in frames), 0.05, sound)
+                        self.assertLess(min(mouth.parting(t) for t in frames), 0.1, sound)
+                opened = take.compile()["muscles"]["digastric"]
+                plain = Take(Spelled()).say(line, breath=0).compile()["muscles"]["digastric"]
+                self.assertLess(max(abs(value(opened, t / 50) - value(plain, t / 50)) for t in range(5, 50)), 0.1)
+
+    def test_p14_listening_moves_and_staring_does_not_blink(self):
+        scene, still = Take(Spelled()).listen(6).compile(), Take(Spelled()).hold(6).compile()
+        for part, name, least in (("gaze", "yaw", 1.0), ("muscles", "frontalis_medial_L", 0.03)):
+            more = lambda t: value(scene[part][name], t) - value(still[part].get(name), t)
+            for start in range(0, 9):
+                window = [more(0.3 + start / 2 + i / 30) for i in range(46)]
+                self.assertGreater(max(window) - min(window), least, name)
+        scene = Take(Spelled()).hold(1).stare(5).look(20).hold(7).compile()
+        self.assertEqual([t for t in scene["blinks"] if 1 <= t < 6], [])
+        self.assertTrue([t for t in scene["blinks"] if 6 <= t < 6.5])
+
+    def test_the_score_lists_what_happens_when(self):
+        take = Take(Spelled()).beat("He knows").feel("sad", 1.2).mask("warm")
+        take.say("m ɑ {go}m ɑ", breath=0.5, go=lambda: take.react("swallow")).listen(1)
+        lines = take.score()
+        self.assertEqual([line.split()[1] for line in lines], ["beat", "feel", "mask", "say", "react", "listen"])
+        self.assertIn("He knows", lines[0])
+        self.assertEqual([float(line.split()[0]) for line in lines], [0, 0, 0, 0.5, 0.7, 0.9])
 
     def test_p6_sound_and_picture_last_equally_long(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -174,6 +249,15 @@ class PerformTest(unittest.TestCase):
             take.feel("happy")
         with self.assertRaisesRegex(perform.Failure, r"unmatched \*"):
             take.say("m *ɑ")
+        with self.assertRaisesRegex(perform.Failure, "'gulp'; try swallow"):
+            take.react("gulp")
+        with self.assertRaisesRegex(perform.Failure, "{now} in 'm {now}ɑ' has no direction; pass now="):
+            take.say("m {now}ɑ")
+        with self.assertRaisesRegex(perform.Failure, "'later' is not marked"):
+            take.say("m ɑ", later=lambda: take.look(3))
+        for move in (lambda: take.hold(1), lambda: take.say("m"), lambda: take.listen(1)):
+            with self.assertRaisesRegex(perform.Failure, "cannot move time"):
+                take.say("m {now}ɑ", now=move)
         with self.assertRaisesRegex(perform.Failure, "said nothing"):
             take.say(" . ")
         with self.assertRaisesRegex(perform.Failure, "empty"):

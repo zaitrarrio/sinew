@@ -4,6 +4,7 @@
     perform.py takes/smile.py -o out                    # out/smile.json and out/smile.wav
     perform.py takes/smile.py -o out --voice espeak     # robotic, but needs no model
     perform.py takes/drama.py --script                  # the lines and their direction, for recording
+    perform.py takes/key_brave.py --score               # what happens when, to check a take by reading
     perform.py takes/drama.py --voice recorded:FOLDER   # performed to those recordings
 
 A take is a Python file with a function `take(voice)` that returns a `Take`. It runs as a program, so only
@@ -68,6 +69,51 @@ FEELINGS = {
     "thinking": {"corrugator": 0.28, "frontalis_lateral_L": 0.25, "orbicularis_oris_marginal": 0.30,
                  "buccinator_R": 0.25},
 }
+# How much of a hidden feeling still shows. These muscles are hard to control at will (Ekman and Friesen).
+LEAKS = {"frontalis_medial": 0.85, "corrugator": 0.75, "procerus": 0.7, "levator_palpebrae": 0.7, "mentalis": 0.6,
+         "orbicularis_oculi_orbital": 0.5, "depressor_anguli_oris": 0.3}
+LEAK = 0.15
+POSED = {"orbicularis_oculi_orbital": 0.2}  # a put-on smile does not reach the eyes
+# Short involuntary actions: muscle, or head angle in degrees -> (seconds, value) keys. Set by eye.
+REACTIONS = {
+    "swallow": {"orbicularis_oris_marginal": [(0, 0), (0.15, 0.45), (0.40, 0.40), (0.70, 0)],
+                "mentalis": [(0.05, 0), (0.25, 0.55), (0.45, 0.35), (0.80, 0)],
+                "masseter": [(0, 0), (0.15, 0.3), (0.5, 0.3), (0.7, 0)],
+                "bend": [(0, 0), (0.22, 2.2), (0.48, -1.2), (0.95, 0)]},
+    "flinch": {"orbicularis_oculi_orbital": [(0, 0), (0.09, 0.75), (0.30, 0.45), (0.90, 0)],
+               "orbicularis_oculi_palpebral": [(0, 0), (0.08, 0.65), (0.22, 0.25), (0.60, 0)],
+               "corrugator": [(0, 0), (0.10, 0.65), (0.45, 0.40), (1.20, 0)],
+               "risorius": [(0, 0), (0.10, 0.35), (0.60, 0)],
+               "bend": [(0, 0), (0.14, -4.0), (0.50, -2.0), (1.30, 0)],
+               "twist": [(0, 0), (0.14, 3.0), (0.50, 1.5), (1.30, 0)]},
+    "almost_speak": {"digastric": [(0, 0), (0.22, 0.24), (0.55, 0.20), (0.75, 0)],
+                     "depressor_labii": [(0, 0), (0.22, 0.18), (0.55, 0.12), (0.72, 0)],
+                     "nasalis_alar": [(0, 0), (0.25, 0.35), (0.60, 0)],
+                     "frontalis_medial": [(0, 0), (0.25, 0.30), (0.80, 0.10), (1.40, 0)],
+                     "orbicularis_oris_marginal": [(0.62, 0), (0.85, 0.50), (1.10, 0.35), (1.60, 0)],
+                     "bend": [(0, 0), (0.30, -1.8), (0.95, 1.2), (1.60, 0)]},
+    "tremble": {"mentalis": [(0, 0), *((0.12 + i * 0.075, 0.5 if i % 2 else 0.2) for i in range(20)), (1.9, 0)],
+                "depressor_anguli_oris": [(0, 0), (0.3, 0.3), (1.5, 0.3), (1.9, 0)]},
+    "gasp": {"digastric": [(0, 0), (0.12, 0.38), (0.45, 0.25), (0.90, 0)],
+             "nasalis_alar": [(0, 0), (0.12, 0.5), (0.60, 0)],
+             "levator_palpebrae": [(0, 0), (0.10, 0.6), (0.50, 0.3), (1.10, 0)],
+             "frontalis_medial": [(0, 0), (0.12, 0.45), (0.60, 0.2), (1.20, 0)],
+             "bend": [(0, 0), (0.18, -2.5), (1.10, 0)]},
+    "scoff": {"levator_anguli_oris_L": [(0, 0), (0.12, 0.6), (0.50, 0.35), (0.95, 0)],
+              "levator_labii_alaeque_nasi_L": [(0, 0), (0.12, 0.35), (0.60, 0)],
+              "nasalis_alar": [(0, 0), (0.10, 0.5), (0.45, 0)],
+              "bend": [(0, 0), (0.16, -3.0), (0.50, 1.0), (1.00, 0)],
+              "twist": [(0, 0), (0.25, 2.5), (1.00, 0)]},
+    "clench": {"masseter": [(0, 0), (0.15, 0.8), (0.70, 0.8), (1.00, 0)],
+               "orbicularis_oris_marginal": [(0, 0), (0.15, 0.6), (0.70, 0.5), (1.10, 0)],
+               "nasalis_alar": [(0, 0), (0.20, 0.35), (0.90, 0)]},
+    "close_eyes": {"orbicularis_oculi_palpebral": [(0, 0), (0.28, 1.0), (1.10, 1.0), (1.50, 0)],
+                   "corrugator": [(0.10, 0), (0.45, 0.25), (1.00, 0.2), (1.50, 0)],
+                   "bend": [(0, 0), (0.45, 2.5), (1.10, 2.0), (1.80, 0)]},
+    "nod": {"bend": [(0, 0), (0.18, 5.0), (0.42, -1.0), (0.62, 2.0), (0.90, 0)]},
+    "shake": {"twist": [(0, 0), (0.20, 6.0), (0.50, -6.0), (0.78, 3.5), (1.10, 0)]},
+}
+ANGLES = {"twist", "lean", "bend"}
 STRESS = {"frontalis_medial": 0.32, "frontalis_lateral": 0.38, "levator_palpebrae": 0.20}
 MOUTH = {muscle for shape in VISEMES.values() for muscle in shape}
 CORNERS = {"zygomaticus_major", "levator_anguli_oris", "depressor_anguli_oris", "buccinator"}
@@ -84,6 +130,11 @@ def ease(a, b, t):
     return u * u * (3 - 2 * u)
 
 
+def side(muscle):
+    """A muscle's name without its side."""
+    return muscle.removesuffix("_L").removesuffix("_R")
+
+
 def bump(a, b, c, d, t):
     """Rise from a to b, hold, fall from c to d."""
     return ease(a, b, t) * (1 - ease(c, d, t))
@@ -98,6 +149,16 @@ def follow(moves, t):
         k = ease(start, start + over, t)
         now = [n + (g - n) * k for n, g in zip(now, goal)]
     return now
+
+
+def along(keys, t):
+    """Value of eased (time, value) keys; the first and last values hold outside them."""
+    if t <= keys[0][0]:
+        return keys[0][1]
+    for (a, x), (b, y) in zip(keys, keys[1:]):
+        if t < b:
+            return x + (y - x) * ease(a, b, t)
+    return keys[-1][1]
 
 
 def drive(curve):
@@ -125,7 +186,7 @@ def reduce(curve, tolerance):
 
 
 class Take:
-    """A performance under construction. Each call acts at the current time; `say` and `hold` move it on."""
+    """A performance under construction. Each call acts at the current time; `say`, `hold` and `listen` move it on."""
 
     def __init__(self, voice, fps=24, seed=1, hair=None, identity=None):
         self.voice, self.fps, self.seed = voice, fps, seed
@@ -135,62 +196,137 @@ class Take:
         self.looks, self.turns = [(0.0, 0.0, (0.0, 0.0))], [(0.0, 0.0, (0.0, 0.0, 0.0))]
         self.shots, self.stresses, self.breaths = [], [], []
         self.mouth, self.lines = [], []  # (start, end, viseme, effort) and (start, end)
-        self.script = []
+        self.script, self.beats, self.events = [], [], []  # events: (time, call, what), for people to read
+        self.masks, self.hiding = [(0.0, 0.0, {})], [(0.0, 0.0, (0.0,))]  # what is put on, and how firmly
+        self.reactions, self.listens, self.stares = [], [], []
+        self.cue = None  # the time of the cue that is running, if one is
 
     @property
     def now(self):
-        return len(self.pcm) / 2 / self.voice.rate
+        return len(self.pcm) / 2 / self.voice.rate if self.cue is None else self.cue
+
+    def _note(self, call, what):
+        self.events.append((self.now, call, what))
+        return self
+
+    def _moves_time(self, call):
+        if self.cue is not None:
+            raise Failure(f"{call} cannot move time on inside a cue; put it after the line")
+
+    def _expression(self, name, amount, scale):
+        if name not in FEELINGS:
+            raise Failure(f"unknown feeling {name!r}; try {', '.join(FEELINGS)}")
+        return {m: x * amount * scale.get(side(m), 1.0) for m, x in FEELINGS[name].items()}
+
+    def beat(self, note):
+        """Name this moment, such as what the character realises. It changes nothing in the picture."""
+        self.beats.append((round(self.now, 4), note))
+        return self._note("beat", note)
 
     def feel(self, name, amount=1.0, over=0.45):
         """Move into an expression over `over` seconds."""
-        if name not in FEELINGS:
-            raise Failure(f"unknown feeling {name!r}; try {', '.join(FEELINGS)}")
-        self.feelings.append((self.now, over, {m: x * amount for m, x in FEELINGS[name].items()}))
-        return self
+        self.feelings.append((self.now, over, self._expression(name, amount, {})))
+        return self._note("feel", f"{name} {amount:g}, over {over:g} s")
+
+    def mask(self, name, amount=1.0, over=0.45):
+        """Show one feeling to hide another. What `feel` set goes on underneath, and leaks out around the eyes."""
+        self.masks.append((self.now, over, self._expression(name, amount, POSED)))
+        self.hiding.append((self.now, over, (1.0,)))
+        return self._note("mask", f"{name} {amount:g}, over {over:g} s")
+
+    def unmask(self, over=0.6):
+        """Let the mask go, so that what is underneath shows."""
+        self.masks.append((self.now, over, {}))
+        self.hiding.append((self.now, over, (0.0,)))
+        return self._note("unmask", f"over {over:g} s")
+
+    def react(self, name, amount=1.0):
+        """Something the body does by itself. It starts now and overlaps what comes next."""
+        if name not in REACTIONS:
+            raise Failure(f"unknown reaction {name!r}; try {', '.join(REACTIONS)}")
+        self.reactions.append((self.now, amount, REACTIONS[name]))
+        return self._note("react", f"{name} {amount:g}")
 
     def look(self, yaw=0.0, pitch=0.0):
         """Look somewhere, in degrees: yaw to the character's left, pitch up. The head follows part of the way."""
         self.looks.append((self.now, 0.05, (yaw, pitch)))
-        return self
+        return self._note("look", f"{yaw:g}, {pitch:g}")
 
     def head(self, twist=0.0, lean=0.0, bend=0.0, over=0.6):
         """Turn the head, in degrees, on top of whatever gaze and speech do to it."""
         self.turns.append((self.now, over, (twist, lean, bend)))
-        return self
+        return self._note("head", f"twist {twist:g}, lean {lean:g}, bend {bend:g}, over {over:g} s")
 
     def camera(self, orbit=0.0, elevation=0.0, distance=70.0):
         """Set a camera key. The camera glides from each key to the next."""
         if self.shots and self.shots[-1][0] == round(self.now, 4):
             self.shots.pop()
         self.shots.append([round(self.now, 4), orbit, elevation, distance])
-        return self
+        return self._note("camera", f"orbit {orbit:g}, elevation {elevation:g}, distance {distance:g}")
+
+    def _wait(self, seconds):
+        self.pcm += bytes(2 * round(seconds * self.voice.rate))
 
     def hold(self, seconds):
         """Do nothing, in character."""
-        self.pcm += bytes(2 * round(seconds * self.voice.rate))
+        self._moves_time("hold")
+        self._note("hold", f"{seconds:g} s")
+        self._wait(seconds)
         return self
 
-    def say(self, line, breath=0.35, direct="", effort=1.0):
+    def listen(self, seconds):
+        """Take in what someone unseen is saying: the eyes search their face and the brow answers."""
+        self._moves_time("listen")
+        self._note("listen", f"{seconds:g} s")
+        self.listens.append((self.now, self.now + seconds))
+        self._wait(seconds)
+        return self
+
+    def stare(self, seconds):
+        """Do not blink for a while, starting now. The blink comes when it ends."""
+        self.stares.append((self.now, self.now + seconds))
+        return self._note("stare", f"{seconds:g} s")
+
+    def say(self, line, breath=0.35, direct="", effort=1.0, **cues):
         """Speak. *Starred* words are stressed with the brow and head.
 
+        `{name}` marks a word, and the direction passed as `name` runs as that word starts, or as the line ends:
+        `t.say("No, {drop}it's fine.", drop=lambda: t.look(-12, -14).feel("sad"))`.
         `direct` tells whoever records the line how to play it, and so do sounds in brackets, such as [Sigh];
         both only reach the script. `effort` opens the mouth further for a shout, or less for a whisper.
         """
-        self.script.append({"line": line.replace("*", ""), "direct": direct})
-        line = re.sub(r"\[[^\]]*\]\s*", "", line)
-        text, starred = "", []
-        for i, part in enumerate(re.split(r"\*([^*]+)\*", line)):
+        self._moves_time("say")
+        # A cue belongs to the word after it, so its space goes before it.
+        marked = re.sub(r"(\s?)(\{\w+\})(\s?)", lambda m: " " * bool(m[1] or m[3]) + m[2], line).strip()
+        self.script.append({"line": re.sub(r"\{\w+\}|\*", "", marked).strip(), "direct": direct})
+        text, starred, marks = "", [], {}
+        for i, part in enumerate(re.split(r"\*([^*]+)\*", re.sub(r"\[[^\]]*\]\s*", "", marked))):
             if "*" in part:
                 raise Failure(f"unmatched * in {line!r}")
+            begin = len(text)
+            for piece in re.split(r"(\{\w+\})", part):
+                if re.fullmatch(r"\{\w+\}", piece):
+                    if piece[1:-1] not in cues:
+                        raise Failure(f"{piece} in {line!r} has no direction; pass {piece[1:-1]}=lambda: ...")
+                    marks[piece[1:-1]] = len(text)
+                else:
+                    text += piece
             if i % 2:
-                starred.append((len(text), len(text) + len(part)))
-            text += part
+                starred.append((begin, len(text)))
+        if extra := sorted(cues.keys() - marks.keys()):
+            raise Failure(f"{extra[0]!r} is not marked in {line!r}; write {{{extra[0]}}} before a word")
+        words = {name: re.compile(r"\S+").search(text, at) for name, at in marks.items()}
+        spans = dict(sorted([*((m.start(), m.end()) for m in words.values() if m), *starred]))
         if breath:
             self.breaths.append((self.now, breath))
-            self.hold(breath)
-        start, speech = self.now, self.voice.say(text, starred)
+            self._wait(breath)
+        self._note("say", f"{text!r}")
+        start, speech = self.now, self.voice.say(text, list(spans.items()))
         if not speech.phones:
             raise Failure(f"the voice said nothing for {line!r}")
+        if len(speech.stresses) != len(spans):
+            raise Failure(f"the voice did not say every marked word of {line!r}")
+        begins = dict(zip(spans, speech.stresses))
         quiet = None
         for a, b, sound in speech.phones:
             if quiet is not None and a - quiet > 0.08:
@@ -203,10 +339,20 @@ class Take:
                 self.mouth += [(start + a, start + cut, shape[0], effort), (start + cut, start + b, shape[1], effort)]
             else:
                 self.mouth.append((start + a, start + b, shape, 1.0 if shape in SEALS else effort))
-        self.stresses += [start + at for at in speech.stresses]
+        self.stresses += [start + begins[a] for a, _ in starred]
         self.lines.append((start + speech.phones[0][0], start + quiet))
+        for at, name in sorted((begins[m.start()] if m else quiet, name) for name, m in words.items()):
+            self.cue = start + at
+            try:
+                cues[name]()
+            finally:
+                self.cue = None
         self.pcm += speech.pcm
         return self
+
+    def score(self):
+        """What happens when, one line a call."""
+        return [f"{t:7.2f}  {call:<7} {what}" for t, call, what in sorted(self.events, key=lambda e: e[0])]
 
     def _speech(self, t):
         """Mouth muscles for speech, and how much the character is talking, 0 to 1.
@@ -226,27 +372,62 @@ class Take:
                         pull[muscle] = pull.get(muscle, 0.0) + weight * x * effort
         return {m: x / total * talking for m, x in pull.items()} if total > 1e-9 else {}, talking
 
-    def _feeling(self, t):
+    @staticmethod
+    def _blend(track, t):
+        """The expression a track of feelings has reached."""
         now = {}
-        for start, over, goal in self.feelings:
+        for start, over, goal in track:
             if start > t:
                 break
             k = ease(start, start + over, t)
             now = {m: now.get(m, 0.0) * (1 - k) + goal.get(m, 0.0) * k for m in now | goal}
         return now
 
+    def _feeling(self, t):
+        """What shows: the feeling, less what the mask hides, and the mask."""
+        now = self._blend(self.feelings, t)
+        hidden = follow(self.hiding, t)[0]
+        if hidden:
+            now = {m: x * (1 - hidden * (1 - LEAKS.get(side(m), LEAK))) for m, x in now.items()}
+        for m, x in self._blend(self.masks, t).items():
+            now[m] = now.get(m, 0.0) + x
+        return now
+
+    def _reaction(self, t, talking):
+        """Muscles and head angles of the reactions under way. Speech keeps the lips."""
+        now = {}
+        for start, amount, keys in self.reactions:
+            if start <= t <= start + 3:
+                for m, track in keys.items():
+                    give = 1 - talking if m in MOUTH else 1.0
+                    now[m] = now.get(m, 0.0) + amount * give * along(track, t - start)
+        return now
+
+    def _attention(self):
+        """While listening: where the eyes rest on the other face, and when the brow answers."""
+        rng, rests, flickers, eye = random.Random(f"listen {self.seed}"), [(0.0, 0.0, (0.0, 0.0))], [], 1
+        for a, b in self.listens:
+            while a < b - 0.2:
+                rests.append((a, 0.05, (eye * rng.uniform(1.2, 2.6), rng.uniform(-1.8, 1.0))))
+                flickers.append((a + rng.uniform(0.0, 0.3), rng.uniform(0.07, 0.20)))
+                a += rng.uniform(0.5, 1.1)
+                eye = -eye  # from one of their eyes to the other
+            rests.append((b, 0.05, (0.0, 0.0)))
+        return rests, flickers
+
     def _blinks(self, length, rng):
         """Blink as lines end and eyes jump, and every few seconds besides."""
         jumps = [b[0] for a, b in zip(self.looks, self.looks[1:]) if math.dist(a[2], b[2]) > 9]
         out, last = [], 0.0
-        for cue in sorted([end + 0.05 for _, end in self.lines] + jumps) + [length]:
+        for cue in sorted([end + 0.05 for _, end in self.lines] + jumps + [end for _, end in self.stares]) + [length]:
             while cue - last > 3.4:
                 last += rng.uniform(2.0, 3.2)
                 out.append(last)
             if cue - last > 0.9 or (not out and cue > 0.3):
                 out.append(cue)
                 last = cue
-        return [round(t, 3) for t in out if t < length - 0.2]
+        staring = lambda t: any(a <= t < b for a, b in self.stares)
+        return [round(t, 3) for t in out if t < length - 0.2 and not staring(t)]
 
     def _curves(self, count, length, rng):
         """Every muscle and angle, sampled RATE times a second."""
@@ -257,13 +438,14 @@ class Take:
             t += rng.uniform(0.35, 1.1)
         trailing = [(start + 0.10, 0.55, goal) for start, _, goal in self.looks]
         trailing[0] = self.looks[0]
+        rests, flickers = self._attention()
         muscles, angles = {}, {k: [] for k in ("twist", "lean", "bend", "yaw", "pitch")}
         for i in range(count):
             t = i / RATE
             speech, talking = self._speech(t)
             face = self._feeling(t)
             for m in face:  # speech owns the lips while it lasts
-                base = m.removesuffix("_L").removesuffix("_R")
+                base = side(m)
                 face[m] *= 1 - talking * (0.75 if base in MOUTH else 0.45 if base in CORNERS else 0.0)
             nod = 0.0
             add = [speech]
@@ -275,6 +457,11 @@ class Take:
                 k = bump(at, at + size * 0.7, at + size * 0.8, at + size + 0.1, t)
                 nod -= 1.4 * k
                 add.append({"nasalis_alar": 0.35 * k, "digastric": 0.10 * k})
+            for at, size in flickers:
+                k = bump(at, at + 0.18, at + 0.30, at + 0.75, t)
+                add.append({"frontalis_medial": size * k, "frontalis_lateral": 0.5 * size * k} if k else {})
+            reaction = self._reaction(t, talking)
+            add.append({m: x for m, x in reaction.items() if m not in ANGLES})
             for layer in add:
                 for m, x in layer.items():
                     face[m] = face.get(m, 0.0) + x
@@ -284,13 +471,15 @@ class Take:
             yaw, pitch = follow(self.looks, t)
             dart = follow(darts, t)
             late = [0.35 * x for x in follow(trailing, t)]
-            twist, lean, bend = follow(self.turns, t)
+            rest = follow(rests, t)
+            turn = zip(("twist", "lean", "bend"), follow(self.turns, t))
+            twist, lean, bend = (x + reaction.get(k, 0.0) for k, x in turn)
             sway = lambda hz, k: math.sin(math.tau * hz * t + phase[k]) * (1 + 0.9 * talking)
             angles["twist"].append(twist + late[0] + 0.9 * sway(0.13, 0) + 0.5 * sway(0.31, 1))
             angles["lean"].append(lean + 0.7 * sway(0.11, 2) + 0.4 * sway(0.27, 3))
             angles["bend"].append(bend - late[1] + nod + 0.5 * sway(0.17, 4) + 0.35 * sway(0.43, 5))
-            angles["yaw"].append(yaw - late[0] + dart[0])
-            angles["pitch"].append(pitch - late[1] + dart[1])
+            angles["yaw"].append(yaw - late[0] + dart[0] + rest[0])
+            angles["pitch"].append(pitch - late[1] + dart[1] + rest[1])
         return muscles, angles
 
     def compile(self):
@@ -302,20 +491,20 @@ class Take:
         count = math.ceil(length * RATE) + 1
         muscles, angles = self._curves(count, length, rng)
         # A two-sided and a one-sided feeling can use the same muscle. Work in sides and keep the stronger.
-        sides = {}
+        halves = {}
         for m, curve in sorted(muscles.items()):
             if m in MIDLINE or m in MOUTH or m.endswith(("_L", "_R")):
                 gains = {m: 1.0}
             else:
                 skew = rng.uniform(-0.10, 0.10)  # no face is symmetrical
                 gains = {f"{m}_L": 1 + skew, f"{m}_R": 1 - skew}
-            for side, gain in gains.items():
-                old = sides.get(side, [0.0] * count)
-                sides[side] = [max(o, min(1.0, x * gain)) for o, x in zip(old, curve)]
+            for half, gain in gains.items():
+                old = halves.get(half, [0.0] * count)
+                halves[half] = [max(o, min(1.0, x * gain)) for o, x in zip(old, curve)]
         return {
             "version": 1, "fps": self.fps, "duration": length, "identity": self.identity, "hair": self.hair,
             "blinks": self._blinks(length, rng),
-            "muscles": {m: reduce(drive(c), 0.006) for m, c in sorted(sides.items()) if max(c) >= 0.01},
+            "muscles": {m: reduce(drive(c), 0.006) for m, c in sorted(halves.items()) if max(c) >= 0.01},
             "head": {k: reduce(angles[k], 0.05) for k in ("twist", "lean", "bend")},
             "gaze": {k: reduce(angles[k], 0.10) for k in ("yaw", "pitch")},
             "camera": self.shots or [[0.0, 0.0, 0.0, 70.0]],
@@ -335,21 +524,31 @@ class Take:
         return scene
 
 
+def play(path, voice):
+    """Run a take file with a voice."""
+    if not path.is_file():
+        raise Failure(f"{path} does not exist")
+    direct = runpy.run_path(str(path)).get("take")
+    if not callable(direct):
+        raise Failure(f"{path} has no function take(voice)")
+    take = direct(voice)
+    if not isinstance(take, Take):
+        raise Failure(f"take(voice) in {path} must return its Take")
+    return take
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("take", type=pathlib.Path)
     p.add_argument("-o", "--out", type=pathlib.Path, default=pathlib.Path("out"), help="folder to write to")
     p.add_argument("--voice", default="kokoro", help="kokoro, kokoro:af_heart, espeak or recorded:FOLDER")
     p.add_argument("--script", action="store_true", help="only print the lines and their direction, as JSON")
+    p.add_argument("--score", action="store_true", help="only print what happens when, in this voice's timing")
     a = p.parse_args()
-    if not a.take.is_file():
-        raise Failure(f"{a.take} does not exist")
-    direct = runpy.run_path(str(a.take)).get("take")
-    if not callable(direct):
-        raise Failure(f"{a.take} has no function take(voice)")
-    take = direct(voices.Espeak() if a.script else voices.load(a.voice))
-    if not isinstance(take, Take):
-        raise Failure(f"take(voice) in {a.take} must return its Take")
+    take = play(a.take, voices.Espeak() if a.script else voices.load(a.voice))
+    if a.score:
+        print("\n".join([*take.score(), f"{take.now:7.2f}  end"]))
+        return
     if a.script:
         print(json.dumps(take.script, indent=2, ensure_ascii=False))
         return

@@ -47,7 +47,7 @@ tasks:
       - pnpm --dir web typecheck
 
   test:
-    desc: Run unit and acceptance tests (T1 to T9, P1 to P10)
+    desc: Run unit and acceptance tests (T1 to T9, P1 to P15)
     deps: [wasm, native]
     cmds:
       - cargo test --workspace --locked
@@ -55,6 +55,7 @@ tasks:
       - node e2e/fingerprint.mjs
       - python3 tools/test_finish.py
       - "{{.VOICE_PYTHON}} tools/test_perform.py"
+      - "{{.VOICE_PYTHON}} tools/test_audition.py"
 
   test:e2e:
     desc: Drive both live modes in Chrome (T10, T11). Needs Python with playwright, numpy and opencv
@@ -120,6 +121,14 @@ tasks:
       - "{{.VOICE_PYTHON}} tools/perform.py {{.TAKE}} -o out {{.CLI_ARGS}}"
       - target/release/sinew render {{.OUT}}.json -o {{.OUT}}-silent.mp4
       - ffmpeg -v error -y -i {{.OUT}}-silent.mp4 -i {{.OUT}}.wav -c:v copy -c:a aac -b:a 160k -movflags +faststart {{.OUT}}.mp4
+
+  audition:
+    desc: Perform several takes of a scene and preview them side by side - task audition TAKES="takes/key_*.py" -- --reader ./read.sh (run `task voice -- --align` first)
+    deps: [native]
+    vars:
+      TAKES: '{{.TAKES | default "takes/key_*.py"}}'
+    cmds:
+      - "{{.VOICE_PYTHON}} tools/audition.py {{.TAKES}} {{.CLI_ARGS}}"
 
   proxies:
     desc: Render depth, normal and ID videos to guide a video model

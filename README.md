@@ -65,6 +65,34 @@ task perform TAKE=takes/smile.py    # out/smile.mp4, with sound
 `-- --voice kokoro:af_heart` picks the other voice; `-- --voice espeak` needs no download. The scene in `out/` is an
 ordinary one, so `proxies` and `finish` accept it. See [ADR-007](docs/decisions/ADR-007-performance-compiler.md).
 
+### Acting
+
+`feel` is what is true; `mask` is what the character shows instead, and it leaks at the brow and chin. A cue in braces
+runs a direction on a word:
+
+```python
+t.feel("sad", 1.4).mask("joy", 0.75)
+t.say("That's *great*. I'm {crack}happy for you.", crack=lambda: t.unmask().look(-9, -13))
+t.react("swallow").listen(1.5)
+```
+
+- `react` takes swallow, flinch, almost_speak, tremble, gasp, scoff, clench, close_eyes, nod or shake.
+- `listen` attends to someone unseen. `stare` holds off blinks. `beat` names a moment.
+- `python3 tools/perform.py TAKE --score` prints what happens when.
+
+To choose between ways of playing a scene, write a take of each and audition them:
+
+```sh
+task audition TAKES="takes/key_*.py" -- -o out/key --reader ./read.sh   # needs `task voice -- --align`
+```
+
+That gives a video of every take, and `sheet.png` with each one at every beat. The reader is your own program:
+`read.sh OUT.wav SEED`, with `{"line": ..., "direct": ...}` on its standard input. Every line is read three times and the
+clearest kept; `--pick key_brave:2=3` takes another. Without a reader Kokoro speaks, and does not act.
+
+`.claude/skills/write-take` teaches Claude Code to write takes: describe a character and a situation and ask for an
+audition. See [ADR-009](docs/decisions/ADR-009-acting.md).
+
 ### Recorded lines
 
 Kokoro reads; it does not act. An actor, or a voice model that takes direction, can supply the lines instead:
