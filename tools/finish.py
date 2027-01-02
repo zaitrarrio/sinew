@@ -13,15 +13,29 @@ A take that speaks also needs its sound and its words, in MiniMax's format for d
     finish.py out/smile.json --prompt "..." --pod --seconds 12 --sound out/smile.wav \\
         --speech "<Subject 1> (S1) says warmly, <d>[English] Nobody wrote this smile.</d>"
 
+For a whole person, --aspect 9:16 suits a standing figure. H3 is told about the body, what is held and every cut, which are
+read from the scene. A clip with cuts needs one --shot for each shot, in order, saying what happens and any words:
+
+    finish.py out/keep_the_key.json --prompt "..." --pod --aspect 9:16 --start 13.91 --seconds 12 \\
+        --sound out/keep_the_key.wav --shot "a close view of the closed right hand, which opens." \\
+        --shot "a view from the waist up. <Subject 1> (S1) says softly, <d>[English] Keep the key.</d>"
+
 --pod needs RUNPOD_API_KEY and FV_REPO, a checkout of zaitrarrio/fastvideo-rs, whose launcher
 enforces the price cap, the balance floor and a time limit. Standard library only.
 """
 import argparse, array, dataclasses, json, math, mimetypes, os, pathlib, subprocess, sys, time, wave
 import urllib.error, urllib.request
 
+
+
+class Failure(Exception):
+    pass
+
+
 FPS = 24  # H3's only frame rate
 LEAD = 1 / FPS  # seconds by which H3's picture runs ahead of the clip it follows; measured, see ADR-006
-MOTION = (832, 480)  # fastvideo-rs sizes reference video per frame, so keep the reference small
+# fastvideo-rs sizes reference video per frame, so keep the reference small.
+MOTION = {"16:9": (832, 480), "9:16": (480, 832)}
 APPS = {"turbo": "minimax/h3-turbo", "max": "minimax/h3-max"}
 GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
 MAX_USD_PER_HOUR = 2.70
@@ -51,16 +65,49 @@ VARIANTS = {
     "normal": Variant("normal", False),
     "normal-photo": Variant("normal", True),
 }
-LOOK_SIZE = (1344, 768)
+LOOK_SIZE = {"16:9": (1344, 768), "9:16": (768, 1344)}
 SOURCES = {
     "beauty": "a 3D previsualisation of the performance, acted by a computer-generated mannequin",
     "normal": "a technical surface-normal pass of the performance, in which every colour is only a code for surface "
               "direction and the black discs in the eyes are the irises, which show the gaze",
 }
+THINGS = {"key": "a small, worn metal house key with a round head"}  # as in crates/core/src/prop.rs
 
 
-def direction(name, look, speech=""):
-    """The prompt, in the section format H3 was trained on for references."""
+@dataclasses.dataclass(frozen=True)
+class Stage:
+    """What a clip shows, as far as H3 has to be told."""
+    body: bool = False  # a whole person, and not a head
+    holds: tuple = ()  # (hand, thing)
+    cuts: tuple = ()  # seconds into the clip
+
+    @classmethod
+    def of(cls, scene, start, seconds):
+        """Read it from a scene. A cut is a camera key that follows another at once; see `camera` in tools/perform.py."""
+        keys, first, cuts = [k[0] for k in scene.get("camera") or []], round(start * FPS), []
+        for a, b in zip(keys, keys[1:]):
+            frame = math.ceil(b * FPS - 1e-6) - first  # the first one that shows the new shot
+            if b - a < 0.005 and 0 < frame < seconds * FPS:
+                cuts.append(frame / FPS)
+        sides = {"L": "left", "R": "right"}
+        return cls(scene.get("body") is not None, tuple((sides[h], t) for h, t in (scene.get("holds") or {}).items()),
+                   tuple(cuts))
+
+
+def clock(t):
+    """A time as MiniMax's guide writes it: MM:SS.mmm."""
+    ms = round(t * 1000)
+    return f"{ms // 60_000:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+
+
+def direction(name, look, speech="", stage=Stage(), shots=()):
+    """The prompt, in the section format H3 was trained on for references.
+
+    `shots` says what happens in each shot, and is needed when there are cuts.
+    """
+    if (stage.cuts or shots) and len(shots) != len(stage.cuts) + 1:
+        cuts = "cuts at " + ", ".join(f"{t:.2f} s" for t in stage.cuts) if stage.cuts else "has no cuts"
+        raise Failure(f"this clip {cuts}: it needs {len(stage.cuts) + 1} --shot, not {len(shots)}")
     variant = VARIANTS[name]
     source = SOURCES[variant.render]
     person = "the real person in <Picture 1>, with the same face, hair and skin" if variant.photo else "a real person"
@@ -71,39 +118,70 @@ def direction(name, look, speech=""):
     identity = ("<Subject 1> (appears in [Shot 1]): fully_preserved - the identity, hair and skin come from <Picture 1>.\n"
                 if variant.photo else "")
     task, voice, kept = "reference generation", "", ""
-    if speech:
+    if speech or any("<d>" in text for text in shots):
         task += " + audio reuse"
         voice = ("<Audio 1> is the synchronized audio track of <Video 1>, the voice of <Subject 1> (S1), and is reused in "
                  "the target video.\n")
         kept = "<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's complete final audio track.\n"
-        speech += " The lips, jaw and teeth form every word exactly as <Video 1> does, in time with <Audio 1>."
+        speech = f"{speech} The lips, jaw and teeth form every word exactly as <Video 1> does, in time with <Audio 1>.".strip()
     else:
         speech = "<Subject 1> does not speak."
+    seen = ", ".join(f"[Shot {i + 1}]" for i in range(len(stage.cuts) + 1))
+    identity = identity.replace("[Shot 1]", seen)
+    place = "shot size, head position"
+    acting, every = "the head turns,", "every head turn, blink, expression and mouth shape"
+    moving, folds = "turning the head, blinking, and moving the brows,", "around the eyes and mouth"
+    if stage.body:
+        place = "shot size, position of the body"
+        acting = "the stance, the steps and shifts of weight, the breathing, every arm and hand gesture, the pose of each " \
+                 "finger, the head turns,"
+        every = "every step, gesture, finger pose, head turn, blink, expression and mouth shape"
+        moving = "standing, stepping and breathing, moving the arms, hands and each finger, turning the head, blinking, " \
+                 "and moving the brows,"
+        folds = "around the eyes and mouth and over the knuckles and palm"
+    things, kept_things = "", ""
+    for i, (hand, thing) in enumerate(stage.holds):
+        label = f"<Subject {3 + i}>"
+        things += f"{label} is {THINGS[thing]}, which the figure in <Video 1> has in the {hand} hand.\n"
+        kept_things += (f"{label} (appears in {seen}): partially_preserved - its size, shape and place in the {hand} hand are "
+                        f"kept at every moment; its surface becomes real metal with fine scratches.\n")
+    living = (f"<Subject 1> is a living human being: skin with pores, fine hairs, small blemishes and natural uneven colour, "
+              f"moist eyes with real reflections, {hair}, and clothing of real woven fabric with visible texture. <Subject 1> "
+              f"performs <Subject 2> exactly in time with <Video 1>, {moving} cheeks, lips and jaw at the same moments and by "
+              f"the same amounts, while the skin folds and creases naturally {folds}. The light falls on the face as it would "
+              f"on location, with soft shadows and gentle film grain.")
+    frames = "the camera framing, camera movement and timing"
+    if stage.cuts:
+        frames, place = "the camera framing, camera movement, cuts and timing", "cuts, " + place
+    if shots:
+        lead = f" {living} {speech}"
+        says = (f"[Shot {i + 1}] " + (f"At {clock(t)}, the shot cuts to " if t else "The video opens on ") + text
+                for i, (t, text) in enumerate(zip((0, *stage.cuts), shots)))
+        action = "\n".join(says)
+    else:
+        lead = ""
+        action = (f"[Shot 1] One continuous shot with the framing and slow camera movement of <Video 1>. {living} {speech}")
     return f"""subject_definitions:
 <Subject 1> is {person}, filmed by a camera: {look}
-<Subject 2> is the acting in <Video 1>: the head turns, gaze, blinks, facial expressions, mouth shapes and their timing.
-{portrait}<Video 1> is {source}.{bare} It supplies the camera framing, camera movement and timing of the whole video.
+<Subject 2> is the acting in <Video 1>: {acting} gaze, blinks, facial expressions, mouth shapes and their timing.
+{things}{portrait}<Video 1> is {source}.{bare} It supplies {frames} of the whole video.
 {voice}
 summary:
 [{task}] The target video is live-action footage in which <Subject 1> gives the performance of <Subject 2>, with the framing and timing of <Video 1>. Nothing of the appearance of <Video 1> is used.
 
 retention_analysis:
-{identity}<Subject 2> (appears in [Shot 1]): attribute_transfer - every head turn, blink, expression and mouth shape is transferred to <Subject 1> at the same moment; the rendered figure's face, skin, hair, clothing, colours and lighting are not.
-<Video 1> (framing, camera movement and timing): partially_preserved - the shot size, head position, camera path and timing are kept; its rendered surfaces, colours and lighting are replaced.
+{identity}<Subject 2> (appears in {seen}): attribute_transfer - {every} is transferred to <Subject 1> at the same moment; the rendered figure's face, skin, hair, clothing, colours and lighting are not.
+{kept_things}<Video 1> (framing, camera movement and timing): partially_preserved - the {place}, camera path and timing are kept; its rendered surfaces, colours and lighting are replaced.
 {kept}
 detailed_description:
-The target video is photorealistic live-action footage from a cinema camera. {look}
-[Shot 1] One continuous shot with the framing and slow camera movement of <Video 1>. <Subject 1> is a living human being: skin with pores, fine hairs, small blemishes and natural uneven colour, moist eyes with real reflections, {hair}, and clothing of real woven fabric with visible texture. <Subject 1> performs <Subject 2> exactly in time with <Video 1>, turning the head, blinking, and moving the brows, cheeks, lips and jaw at the same moments and by the same amounts, while the skin folds and creases naturally around the eyes and mouth. The light falls on the face as it would on location, with soft shadows and gentle film grain. {speech}
+The target video is photorealistic live-action footage from a cinema camera. {look}{lead}
+{action}
 
 overall_soundscape:
 Quiet indoor room tone.
 
 non_diegetic_music:
 N/A"""
-
-
-class Failure(Exception):
-    pass
 
 
 def call(method, url, key=None, body=None, content_type="application/json", raw=False, timeout=120):
@@ -235,7 +313,8 @@ def retime(sound, heard, target):
     return shifts
 
 
-def finish_takes(server, names, out, look, photo, seconds, resolution, tier, seed, sound=None, speech=""):
+def finish_takes(server, names, out, look, photo, seconds, resolution, tier, seed, sound=None, speech="",
+                 aspect="16:9", stage=Stage(), shots=()):
     """Run each variant on `server`. One failure does not cost the others; each result is saved as it arrives.
 
     H3 speaks the lines again in its own sound, and its lips follow that. With `sound`, the result carries the take's
@@ -252,8 +331,8 @@ def finish_takes(server, names, out, look, photo, seconds, resolution, tier, see
         variant = VARIANTS[name]
         target = out / ("final.mp4" if len(names) == 1 else f"final-{name}.mp4")
         try:
-            request = {"prompt": direction(name, look, speech), "duration": seconds, "resolution": resolution,
-                       "reference_video_urls": [url(out / variant.clip)], "aspect_ratio": "16:9", "seed": seed}
+            request = {"prompt": direction(name, look, speech, stage, shots), "duration": seconds, "resolution": resolution,
+                       "reference_video_urls": [url(out / variant.clip)], "aspect_ratio": aspect, "seed": seed}
             if variant.photo:
                 request["reference_image_urls"] = [url(photo)]
             began = time.monotonic()
@@ -279,9 +358,10 @@ def finish_takes(server, names, out, look, photo, seconds, resolution, tier, see
         raise Failure("; ".join(failures))
 
 
-def widen(photo, target):
+def widen(photo, target, aspect="16:9"):
     """Extend a portrait to the video's shape. A tight crop pulls H3's framing in."""
-    (w, h), head = LOOK_SIZE, round(LOOK_SIZE[1] * 0.75 / 2) * 2
+    w, h = LOOK_SIZE[aspect]
+    head = round(h * 0.75 / 2) * 2
     source = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
                              "-of", "csv=p=0", photo], check=True, capture_output=True, text=True).stdout
     pw, ph = (int(x) for x in source.strip().strip(",").split(","))
@@ -379,11 +459,14 @@ def main():
     p.add_argument("--look", type=pathlib.Path, help="photograph of the person, sent as Picture 1")
     p.add_argument("--sound", type=pathlib.Path, help="the take's speech: H3 hears it, and the result carries it")
     p.add_argument("--speech", default="", help="who says what and how, with the words as <d>[English] ...</d>")
+    p.add_argument("--shot", dest="shots", action="append", default=[],
+                   help="what happens in a shot, with any words as in --speech; once per shot when the scene cuts")
     p.add_argument("--try", dest="variants", action="append", choices=VARIANTS, default=[],
                    help="what H3 is given; repeat to compare several on one GPU")
     p.add_argument("--start", type=float, default=0, help="seconds into the scene")
     p.add_argument("--seconds", type=int, default=5, help="5 to 15")
     p.add_argument("--resolution", choices=["480P", "768P"], default="768P")
+    p.add_argument("--aspect", choices=MOTION, default="16:9")
     p.add_argument("--tier", choices=APPS, default="turbo", help="max is slower: 49 passes instead of 4")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--out", type=pathlib.Path)
@@ -403,17 +486,24 @@ def main():
         p.error(f"{a.look} does not exist")
     if a.sound and not a.sound.is_file():
         p.error(f"{a.sound} does not exist")
-    if bool(a.sound) != bool(a.speech) and not a.prepare_only:
-        p.error("--sound and --speech go together")
+    speaks = bool(a.speech) or any("<d>" in text for text in a.shots)
+    if bool(a.sound) != speaks and not a.prepare_only:
+        p.error("--sound goes together with words, in --speech or in a --shot")
     names = chosen(a.variants, a.look)
     out = a.out or pathlib.Path("out") / f"{a.scene.stem}-h3"
     out.mkdir(parents=True, exist_ok=True)
 
     # Everything that can fail for free happens before a GPU is rented.
-    left = json.loads(a.scene.read_text())["duration"] - a.start
+    scene = json.loads(a.scene.read_text())
+    left = scene["duration"] - a.start
     if left < 2:
         raise Failure("H3 needs at least 2 seconds of motion after --start")
     seconds = min(a.seconds, max(5, math.ceil(left)))
+    stage = Stage.of(scene, a.start, seconds)
+    if a.prompt:
+        for name in names:
+            prompt = direction(name, a.prompt, a.speech, stage, a.shots)
+            (out / f"prompt-{name}.txt").write_text(prompt)
     sound = None
     if a.sound:
         sound = out / "sound.wav"  # from --start on
@@ -422,20 +512,20 @@ def main():
     for variant in {VARIANTS[n].clip: VARIANTS[n] for n in names}.values():
         motion, silent = out / variant.clip, out / f"silent-{variant.clip}"
         subprocess.run([a.sinew, "render", a.scene, "-o", silent if a.sound else motion, "--fps", str(FPS), "--quality", "live",
-                        "--width", str(MOTION[0]), "--height", str(MOTION[1]), "--start", str(round(a.start * FPS)),
+                        "--width", str(MOTION[a.aspect][0]), "--height", str(MOTION[a.aspect][1]), "--start", str(round(a.start * FPS)),
                         "--count", str(motion_frames(seconds, left)), *variant.render_args], check=True)
         if a.sound:
             with_sound(silent, sound, motion)
         print(f"motion reference: {motion}", flush=True)
     look = out / "look.png"
     if any(VARIANTS[n].photo for n in names):
-        widen(a.look, look)
+        widen(a.look, look, a.aspect)
     if a.prepare_only:
         return
 
     def finish(server):
         finish_takes(server, names, out, a.prompt, look, seconds, a.resolution, a.tier, a.seed, sound,
-                     a.speech)
+                     a.speech, a.aspect, stage, a.shots)
 
     if a.base:
         finish(Server(a.base, os.environ.get("FV_KEY", "")))

@@ -59,6 +59,7 @@ needs only the head, which fills the frame and renders faster.
 | `t.pose(weight=0.5, spine_bend=6)` | any channel of `sinew channels`, for what has no name |
 | `t.camera(..., on="waist")` | face, chest, waist, body or a point. 400 on body is head to foot, 200 on waist, 150 on chest |
 | `Take(..., holds={"R": "key"})` | a key in the palm. `closed` hides it, `open` shows it |
+| `Take(..., body="man")` | a fit man of 180 cm instead of the average person. Named framings follow; raise points in cm by 5 |
 
 - **The body goes first.** The hand closes or the weight goes back, and then the face or the word follows.
 - **Give an object a life.** Seen, closed on, offered, kept. It says what the character will not.

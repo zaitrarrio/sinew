@@ -1,6 +1,6 @@
 # TDD-002: Performance compiler
 
-Pairs with ADR-007 to ADR-009 and ADR-011. Tests are written before the code they cover.
+Pairs with ADR-007 to ADR-009, ADR-011 and ADR-012. Tests are written before the code they cover.
 
 | # | Requirement | Test | Pass limit |
 |---|---|---|---|
@@ -27,11 +27,12 @@ Pairs with ADR-007 to ADR-009 and ADR-011. Tests are written before the code the
 | P21 | The body never freezes | breath, weight and arms in every 2 s of a hold | moves |
 | P22 | The body leaves the face alone | muscles, blinks and gaze of one take with and without the body; the take compiled twice | identical; no new keys without it |
 | P23 | A cut is a cut | camera and aim 2 ms before one and at it | the old shot; the new one |
+| P24 | A take can cast a build | `body="man"` through `sinew`; named framings against the average person's; every other track | accepted; higher by the bones below them; identical |
 
 P1 and P2 measure the muscles after Sinew's own response time, not the keys: a muscle needs 50 ms to let go, so keys
 that look closed can leave the lips apart.
 
-P1 to P6, P8, P11 to P14 and P16 to P23 use a stand-in voice and need nothing installed. P7, P10 and P15 are skipped without
+P1 to P6, P8, P11 to P14 and P16 to P24 use a stand-in voice and need nothing installed. P7, P10 and P15 are skipped without
 `task voice -- --align`.
 
 Out of scope: tongue, other languages, live speech.

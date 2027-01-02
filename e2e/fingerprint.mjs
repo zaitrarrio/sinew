@@ -9,6 +9,7 @@ for (const [asset, scene] of [
   ["assets/head.sinew", "scenes/hello.json"],
   ["assets/body.sinew", "scenes/standing.json"],
   ["assets/body.sinew", "scenes/holding.json"],
+  ["assets/body.sinew", "scenes/man.json"],
 ]) {
   const wasm = fingerprint(read(asset), read(scene).toString());
   const native = execFileSync("target/release/sinew", ["fingerprint", scene]).toString().trim();

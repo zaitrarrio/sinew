@@ -5,6 +5,8 @@
 
 pub mod asset;
 pub mod body;
+pub mod build;
+mod cloth;
 pub mod control;
 pub mod hair;
 pub mod head;

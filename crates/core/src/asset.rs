@@ -6,8 +6,9 @@ use serde::Deserialize;
 use crate::{
     Error,
     body::Rig,
+    build::{Build, Growth},
     err,
-    math::{V3, Xf},
+    math::{V3, Xf, add},
     prop::Holds,
 };
 
@@ -210,6 +211,10 @@ pub struct Asset {
     pub body: Option<Figure>,
     /// What `prop` put in the hands.
     pub holds: Holds,
+    /// How this person's bones differ from the average person's.
+    pub build: Build,
+    /// What that adds to each joint's parameters: translation in cm, rotation, and scale as a power of two.
+    pub(crate) rest: Vec<[f32; 7]>,
 }
 
 /// What the whole-body asset has and the head does not.
@@ -219,6 +224,11 @@ pub struct Figure {
     pub floor: f32,
     /// One shape: a full breath.
     pub breath: SparseShapes,
+    /// One shape: the part of `worn` that is the cloth's own weight.
+    pub(crate) hung: SparseShapes,
+    growth: Growth,
+    /// MHR's names for the joints that matter here.
+    pub joints: BTreeMap<String, usize>,
 }
 
 impl Asset {
@@ -270,6 +280,8 @@ impl Asset {
             worn: if b.floats.contains_key("worn") { b.vec3("worn")? } else { vec![] },
             body: None,
             holds: Holds::new(),
+            build: Build::new(),
+            rest: vec![[0.0; 7]; j],
             identity_count: number("identity_count")?,
             mhr_vertices: number("mhr_vertices")?,
             head_joint: number("head_joint")?,
@@ -313,20 +325,53 @@ impl Asset {
         if let Some(floor) = b.meta["floor"].as_f64() {
             let joints: BTreeMap<String, usize> = serde_json::from_value(b.meta["joints"].clone())
                 .map_err(|e| Error(format!("bad joint names: {e}")))?;
-            let breath = SparseShapes::read(&b, "breath", n)?;
-            if breath.len() != 1 {
-                return err("the body asset needs exactly one breath shape");
+            let [breath, hung] = ["breath", "hung"].map(|name| SparseShapes::read(&b, name, n));
+            let (breath, hung) = (breath?, hung?);
+            if breath.len() != 1 || hung.len() != 1 {
+                return err(
+                    "the body asset needs exactly one breath and one way to hang; rebuild it with `task asset`",
+                );
             }
-            a.body = Some(Figure { rig: Rig::new(&a, &a.pose_names, &joints)?, floor: floor as f32, breath });
+            let growth = Growth::read(&b, j)?;
+            a.body = Some(Figure {
+                rig: Rig::new(&a, &joints)?,
+                floor: floor as f32,
+                breath,
+                hung,
+                growth,
+                joints,
+            });
         }
         Ok(a)
     }
 
-    /// Joint transforms with every parameter at zero.
+    /// Give the person these bones. Everything that is fixed to them follows.
+    pub(crate) fn grow(&mut self, build: &Build) -> Result<(), Error> {
+        let Some(figure) = &self.body else {
+            return err("build needs the whole-body asset");
+        };
+        self.rest = figure.growth.rest(build, self.joints.len());
+        let rig = Rig::new(self, &figure.joints)?;
+        self.build = build.clone();
+        self.body.as_mut().expect("it was there a moment ago").rig = rig;
+        Ok(())
+    }
+
+    /// Joint transforms in the pose that the mesh was made in, which is the average person's.
     pub(crate) fn bind(&self) -> Vec<Xf> {
+        self.stand(|_| [0.0; 7])
+    }
+
+    /// Joint transforms in the same pose with this person's bones.
+    pub fn built(&self) -> Vec<Xf> {
+        self.stand(|j| self.rest[j])
+    }
+
+    fn stand(&self, rest: impl Fn(usize) -> [f32; 7]) -> Vec<Xf> {
         let mut world: Vec<Xf> = Vec::with_capacity(self.joints.len());
-        for j in &self.joints {
-            let local = Xf { t: j.offset, q: j.prerotation, s: 1.0 };
+        for (i, j) in self.joints.iter().enumerate() {
+            let [x, y, z, .., size] = rest(i);
+            let local = Xf { t: add(j.offset, [x, y, z]), q: j.prerotation, s: libm::exp2f(size) };
             world.push(j.parent.map_or(local, |p| world[p].then(local)));
         }
         world

@@ -38,6 +38,14 @@ tasks:
       - .cache/venv/bin/python tools/convert.py {{.MHR_DIR}}/assets assets/head.sinew --fixture crates/core/tests/fixtures/mhr_reference.sinew
       - .cache/venv/bin/python tools/convert.py {{.MHR_DIR}}/assets assets/body.sinew --body --fixture crates/core/tests/fixtures/mhr_body.sinew
 
+  fit-build:
+    desc: Fit a build to the men of the ANSUR II survey (ADR-012); prints an entry for BUILDS in tools/posture.py
+    deps: [asset]
+    cmds:
+      - mkdir -p .cache/ansur
+      - test -f .cache/ansur/male.csv || curl -fsSL -o .cache/ansur/male.csv https://tools.openlab.psu.edu/publicData/ANSUR_II_MALE_Public.csv
+      - .cache/venv/bin/python tools/fit_build.py {{.MHR_DIR}}/assets .cache/ansur/male.csv
+
   typecheck:
     desc: Check formatting, lints and types
     deps: [wasm]
@@ -48,7 +56,7 @@ tasks:
       - pnpm --dir web typecheck
 
   test:
-    desc: Run unit and acceptance tests (T1 to T9, B1 to B12, P1 to P23)
+    desc: Run unit and acceptance tests (T1 to T9, B1 to B17, P1 to P24)
     deps: [wasm, native]
     cmds:
       - cargo test --workspace --locked

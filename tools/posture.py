@@ -1,6 +1,7 @@
-"""What a take can tell the body to do: channels, arm places, hand shapes, stances and steps (ADR-011).
+"""What a take can tell the body to do: channels, arm places, hand shapes, stances and steps (ADR-011); and the people it
+can cast (ADR-012).
 
-Everything here is set by eye, in the channels that `sinew channels` lists. Limbs are written once, for either side.
+All but those people is set by eye, in the channels that `sinew channels` lists. Limbs are written once, for either side.
 """
 import difflib, math
 from typing import NamedTuple
@@ -124,7 +125,18 @@ REACTIONS = {
 }
 
 # Where a camera can look: points in cm, x toward the person's left and y up from the floor.
+# These are for the average person, and `frames` moves them for others.
 FRAMES = {"face": (0.0, 159.6, 3.5), "chest": (0.0, 144.0, 6.0), "waist": (0.0, 130.0, 10.0), "body": (0.0, 90.0, 0.0)}
+# People a take can cast, as what sets them apart from the average person: bone lengths in cm, and flesh (ADR-012).
+BUILDS = {
+    # A fit man of 25 to 35, 180 cm tall. Solved by tools/fit_build.py from 59 men of the ANSUR II survey.
+    "man": {
+        "build": {"shoulders": 3.5, "hips": -0.9, "torso": 2.6, "neck": 0.1, "upper_arms": 1.8, "forearms": 0.6,
+                  "thighs": 3.0, "shins": 1.9, "hands": 1.8},
+        "identity": [-0.64, -1.78, -0.99, -1.71, -1.23, 1.52, 0.19, 2.76, -0.72, 0.58,
+                     -0.47, -0.68, 0.37, -0.69, 0.81, 0.25, -0.15, -0.34, 1.16, -0.34],
+    },
+}
 THINGS = ("key",)  # as in crates/core/src/prop.rs
 
 
@@ -140,6 +152,14 @@ def plain(name):
 def part(name):
     """Which busy thing a channel belongs to, "arm" or "hand", if it does."""
     return "arm" if plain(name) in ARM else "hand" if plain(name) in FINGERS else None
+
+
+def frames(build):
+    """The named framings for a person with these bones, who is taller or shorter below each of them."""
+    legs, torso, neck = build.get("thighs", 0) + build.get("shins", 0), build.get("torso", 0), build.get("neck", 0)
+    up = {"face": legs + torso + neck, "chest": legs + 0.8 * torso, "waist": legs + 0.5 * torso,
+          "body": 0.5 * (legs + torso + neck)}
+    return {name: (x, round(y + up[name], 4), z) for name, (x, y, z) in FRAMES.items()}
 
 
 def sides(side):

@@ -5,6 +5,7 @@ use crate::{
     Error,
     asset::Asset,
     body::Pose,
+    cloth,
     control::Scene,
     math::{Q, V3, Xf, add, cos, cross, norm, qmul, scale, sin, sub},
     muscles::SHAPES,
@@ -62,8 +63,11 @@ pub fn vertex_normals(positions: &[V3], faces: &[[u32; 3]], out: &mut Vec<V3>) {
 
 impl Head {
     /// The person a scene asks for, with what they hold.
-    pub fn cast(asset: Asset, scene: &Scene) -> Result<Head, Error> {
+    pub fn cast(mut asset: Asset, scene: &Scene) -> Result<Head, Error> {
         scene.suits(&asset)?;
+        if !scene.build.is_empty() {
+            asset.grow(&scene.build)?;
+        }
         let mut head = Head::new(Arc::new(asset), &scene.identity);
         for (hand, thing) in &scene.holds {
             head = Head::new(Arc::new(prop::hold(head, hand, thing)?), &scene.identity);
@@ -77,7 +81,9 @@ impl Head {
         for (i, w) in identity.iter().take(asset.identity_count).enumerate() {
             asset.shapes.add(i, *w, &mut neutral);
         }
-        for (p, off) in neutral.iter_mut().zip(&asset.worn) {
+        // Clothes hang on the person who wears them.
+        let fitted = (!asset.worn.is_empty() && neutral != asset.base).then(|| cloth::worn(&asset, &neutral));
+        for (p, off) in neutral.iter_mut().zip(fitted.as_ref().unwrap_or(&asset.worn)) {
             *p = add(*p, *off);
         }
         let mut neutral_normals = vec![];
@@ -96,7 +102,7 @@ impl Head {
 
     /// Translation, rotation and scale of every joint in its parent.
     pub(crate) fn params(&self, pose: &Pose) -> Vec<[f32; 7]> {
-        let mut params = vec![[0.0f32; 7]; self.asset.joints.len()];
+        let mut params = self.asset.rest.clone();
         for l in &self.asset.links {
             params[l.joint][l.channel] += l.value * pose.angles[l.angle];
         }

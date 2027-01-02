@@ -1,4 +1,4 @@
-//! Acceptance tests B1 to B8 and B10 to B12 from docs/TDD-003-body.md.
+//! Acceptance tests B1 to B8 and B10 to B17 from docs/TDD-003-body.md.
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -7,6 +7,7 @@ use std::{
 use sinew_core::{
     asset::{Asset, Bundle, region},
     body::{self, Pose, Posture},
+    build::{Build, PARTS},
     control::Scene,
     head::{Geometry, Head},
     math::{V3, cross, dot, len, norm, sub},
@@ -26,16 +27,39 @@ fn person() -> Arc<Head> {
         .clone()
 }
 
-/// The person in a posture given as `(channel, value)` pairs on top of the standing one.
-fn posed(set: &[(&str, f32)]) -> Geometry {
-    let mut p = Posture::default();
+fn asset() -> Asset {
+    Asset::parse(&std::fs::read(BYTES).unwrap()).unwrap()
+}
+
+/// A scene of one second with a body, and with these fields besides.
+fn scene(fields: &str) -> Scene {
+    Scene::parse(&format!(r#"{{"version":1,"fps":30,"duration":1,"body":{{}}{fields}}}"#)).unwrap()
+}
+
+/// Someone with these bones and this flesh.
+fn built(build: &Build, identity: &[f32]) -> Head {
+    let build = serde_json::to_string(build).unwrap();
+    Head::cast(asset(), &scene(&format!(r#","build":{build},"identity":{identity:?}"#))).unwrap()
+}
+
+fn man() -> Scene {
+    Scene::parse(include_str!("../../../scenes/man.json")).unwrap()
+}
+
+/// A person in a posture given as `(channel, value)` pairs on top of the standing one.
+fn posture(h: &Head, set: &[(&str, f32)]) -> (Pose, Geometry) {
+    let (mut p, mut g) = (Posture::default(), Geometry::default());
     for (name, v) in set {
         p.set(name, *v).unwrap();
     }
-    let h = person();
-    let mut g = Geometry::default();
-    h.evaluate(&[0.0; 72], &h.asset.body.as_ref().unwrap().rig.pose(&p, [0.0; 6]), &mut g);
-    g
+    let pose = h.asset.body.as_ref().unwrap().rig.pose(&p, [0.0; 6]);
+    h.evaluate(&[0.0; 72], &pose, &mut g);
+    (pose, g)
+}
+
+/// The average person in a posture.
+fn posed(set: &[(&str, f32)]) -> Geometry {
+    posture(&person(), set).1
 }
 
 /// Vertices of the bind pose that satisfy a test, as indices.
@@ -62,13 +86,17 @@ fn b1_body_matches_metas_model_within_a_hundredth_of_a_millimetre() {
     let fixture = Bundle::parse(include_bytes!("fixtures/mhr_body.sinew")).unwrap();
     let (ident, expr) = (fixture.f32("identity").unwrap(), fixture.f32("expression").unwrap());
     let (pose, want) = (fixture.f32("pose").unwrap(), fixture.f32("vertices").unwrap());
-    let index = fixture.u32("index").unwrap();
-    let mut asset = Asset::parse(&std::fs::read(BYTES).unwrap()).unwrap();
-    asset.worn.clear(); // cloth stands off the skin; without that it must lie exactly on it
-    let (asset, angles) = (Arc::new(asset), pose.len() / 6);
-    assert_eq!(angles, asset.pose_names.len());
+    let (index, grown) = (fixture.u32("index").unwrap(), fixture.f32("build").unwrap());
+    let angles = pose.len() / 6;
+    assert_eq!(angles, person().asset.pose_names.len());
     for case in 0..6 {
-        let h = Head::new(asset.clone(), &ident[case * 45..][..45]);
+        let mut asset = asset();
+        asset.worn.clear(); // cloth stands off the skin; without that it must lie exactly on it
+        let build: Build =
+            (PARTS.iter().zip(&grown[case * PARTS.len()..])).map(|(p, v)| (p.0.to_string(), *v)).collect();
+        let build = serde_json::to_string(&build).unwrap();
+        let scene = scene(&format!(r#","build":{build},"identity":{:?}"#, &ident[case * 45..][..45]));
+        let h = Head::cast(asset, &scene).unwrap();
         let mut g = Geometry::default();
         h.evaluate(
             expr[case * 72..][..72].try_into().unwrap(),
@@ -267,13 +295,11 @@ fn b8_channels_are_named_once_and_rest_within_limits() {
     assert_eq!(Pose::default().place, None);
 }
 
-/// A person with a key in one hand.
-fn holder(hand: &str, identity: &[f32]) -> Head {
-    let asset = Asset::parse(&std::fs::read(BYTES).unwrap()).unwrap();
-    let scene = format!(
-        r#"{{"version":1,"fps":30,"duration":1,"identity":{identity:?},"body":{{}},"holds":{{"{hand}":"key"}}}}"#
-    );
-    Head::cast(asset, &Scene::parse(&scene).unwrap()).unwrap()
+/// Someone with a key in one hand.
+fn holder(hand: &str, build: &Build, identity: &[f32]) -> Head {
+    let build = serde_json::to_string(build).unwrap();
+    let fields = format!(r#","build":{build},"identity":{identity:?},"holds":{{"{hand}":"key"}}"#);
+    Head::cast(asset(), &scene(&fields)).unwrap()
 }
 
 /// The key's vertices, the way out of the palm, and the triangles of the hand's skin.
@@ -348,8 +374,15 @@ fn b10_a_held_key_lies_in_the_palm() {
         &[("arm_forward", 60.0), ("elbow_bend", 60.0), ("forearm_turn_in", -85.0)],
         &[("arm_out", 90.0)],
     ];
-    for (hand, identity) in [("L", &[][..]), ("R", &[]), ("R", &strange), ("R", &opposite)] {
-        let h = holder(hand, identity);
+    let (usual, man) = (Build::new(), man());
+    for (hand, build, identity) in [
+        ("L", &usual, &[][..]),
+        ("R", &usual, &[]),
+        ("R", &usual, &strange),
+        ("R", &usual, &opposite),
+        ("R", &man.build, &man.identity),
+    ] {
+        let h = holder(hand, build, identity);
         for arm in arms {
             let g = held(&h, &[&OPEN, arm].concat());
             let (key, up, skin) = grip(&h, &g, hand == "L");
@@ -372,7 +405,7 @@ fn b10_a_held_key_lies_in_the_palm() {
 #[test]
 fn b11_a_fist_hides_the_key() {
     for hand in ["L", "R"] {
-        let h = holder(hand, &[]);
+        let h = holder(hand, &Build::new(), &[]);
         let hidden = |set: &[(&str, f32)]| {
             let (key, up, skin) = grip(&h, &held(&h, set), hand == "L");
             let under = key.iter().filter(|p| crossings(**p, up, &skin).any(|c| c.0 > 0.0)).count();
@@ -391,7 +424,6 @@ fn b12_held_things_are_checked() {
         Scene::parse(&format!(r#"{{"version":1,"fps":30,"duration":1,"body":{{}},"holds":{holds}}}"#))
             .unwrap()
     };
-    let asset = || Asset::parse(&std::fs::read(BYTES).unwrap()).unwrap();
     let refused = |holds: &str| Head::cast(asset(), &parse(holds)).err().unwrap().to_string();
     assert!(refused(r#"{"R":"sword"}"#).contains("no `sword`; a hand can hold key"));
     assert!(refused(r#"{"left":"key"}"#).contains("`L` or `R`, not `left`"));
@@ -404,6 +436,142 @@ fn b12_held_things_are_checked() {
     // Without anything held, the mesh is the asset's own; with it, the person's own part does not move.
     let bare = Head::cast(asset(), &parse("{}")).unwrap();
     assert_eq!(bare.asset.base.len(), person().asset.base.len());
-    let (a, b) = (held(&bare, &OPEN), held(&holder("R", &[]), &OPEN));
+    let (a, b) = (held(&bare, &OPEN), held(&holder("R", &Build::new(), &[]), &OPEN));
     assert!(a.positions == b.positions[..a.positions.len()] && a.normals == b.normals[..a.normals.len()]);
+}
+
+/// Every part at both of its limits, and the man.
+fn everyone() -> Vec<(String, Build, Vec<f32>)> {
+    let alone = PARTS.iter().flat_map(|(part, least, most)| [(part, *least), (part, *most)]);
+    let mut all: Vec<_> = alone
+        .map(|(part, by)| (format!("{part} {by:+}"), Build::from([(part.to_string(), by)]), vec![]))
+        .collect();
+    let man = man();
+    all.push(("the man".into(), man.build, man.identity));
+    all
+}
+
+#[test]
+fn b13_every_build_stands() {
+    let bends = |h: &Head, set: &[(&str, f32)]| {
+        let (pose, g) = posture(h, set);
+        let knees = ["l_knee_bend", "r_knee_bend"]
+            .map(|n| pose.angles[h.asset.pose_names.iter().position(|p| p == n).unwrap()].to_degrees());
+        (knees, g)
+    };
+    let usual = bends(&person(), &[]).0;
+    for (who, build, identity) in everyone() {
+        let h = built(&build, &identity);
+        let floor = h.asset.body.as_ref().unwrap().floor;
+        let (knees, _) = bends(&h, &[]);
+        for (a, b) in knees.iter().zip(usual) {
+            assert!(
+                (a - b).abs() < 1.0,
+                "{who}: the knees bend by {knees:?}, and the average person's by {usual:?}"
+            );
+        }
+        for set in [&[][..], &[("weight", 1.0)], &[("pelvis_up", -25.0), ("foot_forward_L", 20.0)]] {
+            let (_, g) = bends(&h, set);
+            for left in [true, false] {
+                let low = sole(left).iter().map(|i| g.positions[*i][1]).fold(f32::MAX, f32::min);
+                assert!((low - floor).abs() < 0.05, "{who}, {set:?}: {low} against a floor at {floor}");
+            }
+        }
+    }
+}
+
+#[test]
+fn b14_a_build_changes_what_it_names() {
+    let bones = |a: &Asset| {
+        let (at, joints) = (a.built(), &a.body.as_ref().unwrap().joints);
+        let between = |from: usize, to: usize| len(sub(at[to].t, at[from].t));
+        let limb = |from: &str, to: &str| between(joints[from], joints[to]);
+        // Along the joints from the head down to the hips, the first of which are the neck's.
+        let mut spine = vec![a.head_joint];
+        while let Some(next) = a.joints[*spine.last().unwrap()].parent {
+            spine.push(next);
+            if next == joints["root"] {
+                break;
+            }
+        }
+        let along = |s: &[usize]| s.windows(2).map(|w| between(w[0], w[1])).sum::<f32>();
+        [
+            ("shoulders", 2.0 * at[joints["l_uparm"]].t[0]),
+            ("hips", 2.0 * at[joints["l_upleg"]].t[0]),
+            ("torso", along(&spine[1..])),
+            ("neck", along(&spine[..2])),
+            ("upper_arms", limb("l_uparm", "l_lowarm")),
+            ("forearms", limb("l_lowarm", "l_wrist")),
+            ("thighs", limb("l_upleg", "l_lowleg")),
+            ("shins", limb("l_lowleg", "l_foot")),
+            ("hands", 17.8 * at[joints["l_wrist"]].s),
+        ]
+    };
+    let usual = bones(&person().asset);
+    for (part, least, most) in PARTS {
+        for by in [least, most] {
+            let h = built(&Build::from([(part.to_string(), by)]), &[]);
+            for ((name, was), (_, is)) in usual.iter().zip(bones(&h.asset)) {
+                let want = if *name == part { by } else { 0.0 };
+                // A spine is curved, and grows along the curve rather than from joint to joint.
+                let near = if *name == part && part == "torso" { 0.05 * by.abs() } else { 0.01 };
+                assert!((is - was - want).abs() < near, "{part} {by:+}: {name} went from {was} to {is} cm");
+            }
+        }
+    }
+
+    // A key is as long in a large hand as in a small one.
+    let long = |by: f32| {
+        let h = holder("R", &Build::from([("hands".into(), by)]), &[]);
+        let key = grip(&h, &held(&h, &OPEN), false).0;
+        key.iter().flat_map(|a| key.iter().map(|b| len(sub(*a, *b)))).fold(0.0, f32::max)
+    };
+    let (small, usual, large) = (long(-4.0), long(0.0), long(4.0));
+    assert!((small - usual).abs() < 0.01 && (large - usual).abs() < 0.01, "{small}, {usual}, {large} cm");
+}
+
+#[test]
+fn b15_the_man_is_a_mans_size() {
+    let mut asset = asset();
+    asset.worn.clear(); // people are measured without cloth
+    let h = Head::cast(asset, &man()).unwrap();
+    let of = |g: &Geometry, kind: u32| -> Vec<V3> {
+        g.positions.iter().zip(&h.asset.region).filter(|(_, r)| **r == kind).map(|(p, _)| *p).collect()
+    };
+    let (body, mut straight) = (h.asset.body.as_ref().unwrap(), Geometry::default());
+    h.evaluate(&[0.0; 72], &vec![0.0; h.asset.pose_names.len()][..].into(), &mut straight);
+    let top = of(&straight, region::SKIN).iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+    let sole = of(&straight, region::SOLE).iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    let tall = top - sole + body.floor; // bare feet stand at 0, and soles on the floor below that
+
+    let hanging = of(&posture(&h, &[("arm_out", 6.0)]).1, region::SWEATER);
+    let (left, right) = hanging.iter().fold((f32::MIN, f32::MAX), |(a, b), p| match p[1] {
+        y if (134.0..143.0).contains(&y) => (a.max(p[0]), b.min(p[0])),
+        _ => (a, b),
+    });
+    println!("{tall:.1} cm tall, {:.1} cm across the shoulders", left - right);
+    assert!((tall - 180.1).abs() < 1.0, "{tall} cm tall");
+    assert!((left - right - 50.4).abs() < 1.5, "{} cm across the shoulders", left - right);
+}
+
+#[test]
+fn b16_builds_are_checked() {
+    let parse = |fields: &str| Scene::parse(&format!(r#"{{"version":1,"fps":30,"duration":1{fields}}}"#));
+    let refused = |build: &str| parse(&format!(r#","body":{{}},"build":{build}"#)).unwrap_err().to_string();
+    assert!(refused(r#"{"legs":3}"#).contains("no `legs`; a build has shoulders, hips"));
+    assert!(refused(r#"{"thighs":30}"#).contains("thighs takes -12 to 14 cm, not 30"));
+    let e = parse(r#","build":{"thighs":3}"#).unwrap_err().to_string();
+    assert!(e.contains("a head has no bones to change"), "{e}");
+    // Someone who was made without the build cannot play its scene.
+    let e = Take::bake(person(), &scene(r#","build":{"thighs":3}"#), Profile::LIVE).err().unwrap();
+    assert!(e.to_string().contains("does not have the build"), "{e}");
+}
+
+#[test]
+fn b17_cloth_hangs_by_the_same_rule_for_everyone() {
+    // Someone who is barely not the average person is hung by the engine, and the average person by `tools/dress.py`.
+    let (a, b) = (person(), Head::new(person().asset.clone(), &[1e-4]));
+    let apart = a.neutral.iter().zip(&b.neutral).map(|(a, b)| len(sub(*a, *b))).fold(0.0, f32::max);
+    println!("{:.3} mm apart", apart * 10.0);
+    assert!(apart < 0.02, "{apart} cm");
 }

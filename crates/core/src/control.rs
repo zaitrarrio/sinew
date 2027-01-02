@@ -7,6 +7,7 @@ use crate::{
     Error,
     asset::Asset,
     body::{self, Posture},
+    build::{self, Build},
     err,
     hair::HairStyle,
     math::{V3, smoothstep},
@@ -138,6 +139,10 @@ pub struct Scene {
     pub aim: Vec<[f32; 4]>,
     /// Body channel to `[time, value]` keys (see `body::channels`). With this block the whole person is shown.
     pub body: Option<BTreeMap<String, Vec<[f32; 2]>>>,
+    /// Part to how much longer or wider this person's bones are than the average person's, in cm (see `build::PARTS`).
+    /// Needs `body`.
+    #[serde(default, skip_serializing_if = "Build::is_empty")]
+    pub build: Build,
     /// What lies in a palm for the whole scene: `{"R": "key"}`. Needs `body`.
     #[serde(default, skip_serializing_if = "Holds::is_empty")]
     pub holds: Holds,
@@ -207,6 +212,10 @@ impl Scene {
         }
         // `elbow_bend` and `elbow_bend_L` may both be keyed; the one that names a side wins.
         s.body_slots.sort_by_key(|(_, name)| name.ends_with("_L") || name.ends_with("_R"));
+        build::check(&s.build)?;
+        if !s.build.is_empty() && s.body.is_none() {
+            return err("build needs a `body` block, because a head has no bones to change");
+        }
         if !s.holds.is_empty() && s.body.is_none() {
             return err("holds needs a `body` block, because a head has no hands");
         }
@@ -253,7 +262,7 @@ impl Scene {
 
     /// The point that the camera looks at; the middle of the face unless the scene says otherwise.
     pub fn aim(&self, t: f32) -> V3 {
-        let [_, x, y, z] = sample(&self.aim, t, [0.0, FACE[0], FACE[1], FACE[2]]);
+        let [_, x, y, z] = sample(&self.aim, t, [0.0, FACE[0], FACE[1] + build::rise(&self.build), FACE[2]]);
         [x, y, z]
     }
 

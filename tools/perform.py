@@ -10,7 +10,7 @@
 A take is a Python file with a function `take(voice)` that returns a `Take`. It runs as a program, so only
 run takes you trust.
 """
-import argparse, json, math, pathlib, random, re, runpy, sys, wave
+import argparse, itertools, json, math, pathlib, random, re, runpy, sys, wave
 
 import posture
 import voice as voices
@@ -201,7 +201,14 @@ class Take:
         self.masks, self.hiding = [(0.0, 0.0, {})], [(0.0, 0.0, (0.0,))]  # what is put on, and how firmly
         self.reactions, self.listens, self.stares = [], [], []
         self.cue = None  # the time of the cue that is running, if one is
-        self.whole, self.holds = body, dict(holds or {})
+        # `body` is True for the average person, or the name of a build.
+        self.whole, self.holds, cast = bool(body), dict(holds or {}), {}
+        if isinstance(body, str):
+            cast = posture.pick("body", body, posture.BUILDS)
+            own, theirs = self.identity, cast["identity"]
+            self.identity = [round(a + b, 4) for a, b in itertools.zip_longest(theirs, own, fillvalue=0.0)]
+        self.build = cast.get("build", {})
+        self.frames = posture.frames(self.build)
         if self.holds:
             self._needs_body("holds")
         for hand, thing in self.holds.items():
@@ -211,7 +218,7 @@ class Take:
         self.channels = {}  # body channel -> moves, as for `follow`
         self.stances, self.fronts = [(0.0, 0.0, {})], [(0.0, 0.0, {})]  # what feelings and masks do to the body
         self.busy = {(part, side): [(0.0, 0.0, (0.0,))] for part in ("arm", "hand") for side in "LR"}
-        self.steps, self.spot, self.aims, self.frame = [], (0.0, 0.0), [], posture.FRAMES["face"]
+        self.steps, self.spot, self.aims, self.frame = [], (0.0, 0.0), [], self.frames["face"]
 
     @property
     def now(self):
@@ -285,7 +292,7 @@ class Take:
         """
         if on is not None:
             self._needs_body("camera(on=...)")
-            self.frame = posture.pick("framing", on, posture.FRAMES) if isinstance(on, str) else tuple(on)
+            self.frame = posture.pick("framing", on, self.frames) if isinstance(on, str) else tuple(on)
         now, (x, y, z) = round(self.now, 4), self.frame
         if cut and not (self.shots and now):
             raise Failure("there is nothing to cut from yet; the first shot needs no cut")
@@ -676,8 +683,10 @@ class Take:
                 if max(abs(x - k.rest) for x in curve) > posture.TOLERANCE[k.unit]:
                     whole["body"][c] = reduce(curve, posture.TOLERANCE[k.unit])
             if not self.shots:
-                whole["camera"], self.aims = [[0.0, 0.0, 4.0, 400.0]], [[0.0, *posture.FRAMES["body"]]]
+                whole["camera"], self.aims = [[0.0, 0.0, 4.0, 400.0]], [[0.0, *self.frames["body"]]]
             whole["aim"] = self.aims
+            if self.build:
+                whole["build"] = self.build
             if self.holds:
                 whole["holds"] = self.holds
         return {

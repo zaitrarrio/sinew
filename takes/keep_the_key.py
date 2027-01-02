@@ -7,11 +7,11 @@ takes it.
 """
 from perform import Take
 
-HAND = (-9, 115, 36)  # where his open palm is
+HAND = (-12, 120, 37)  # where his open palm is
 
 
 def take(voice):
-    t = Take(voice, seed=21, hair={"top": 7, "sides": 3, "curl": 0.35}, body=True, holds={"R": "key"})
+    t = Take(voice, seed=21, hair={"top": 7, "sides": 3, "curl": 0.35}, body="man", holds={"R": "key"})
     t.beat("His key, back in his hand").feel("sad", 0.8, over=0.1).mask("warm", 1.2, over=0.1)
     t.arm("R", "palm").hand("R", "open").pose(weight=-0.5)
     t.look(-14, -26).head(twist=-8, bend=17, over=0.1)

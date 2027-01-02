@@ -217,6 +217,8 @@ struct Link {
 pub struct Rig {
     params: BTreeMap<String, usize>,
     root: V3,
+    /// How much higher the hips are than the average person's, for the feet to stand on the same floor.
+    lift: f32,
     /// Bind orientation of the collarbone, and the upper arm in it.
     clavicle: M3,
     uparm: Link,
@@ -241,22 +243,25 @@ struct Foot {
 type Side = Vec<(&'static str, f32)>;
 
 impl Rig {
-    pub fn new(asset: &Asset, names: &[String], joints: &BTreeMap<String, usize>) -> Result<Rig, Error> {
-        let bind = asset.bind();
+    pub fn new(asset: &Asset, joints: &BTreeMap<String, usize>) -> Result<Rig, Error> {
+        let (bind, built) = (asset.bind(), asset.built());
         let find = |n: &str| match joints.get(n) {
             Some(i) if *i < bind.len() => Ok(*i),
             _ => err(format!("the body asset does not say which joint is {n}")),
         };
         let link = |n: &str| {
-            let j = &asset.joints[find(n)?];
-            Ok(Link { offset: j.offset, turn: mat_of(j.prerotation) })
+            let i = find(n)?;
+            let (j, [x, y, z, ..]) = (&asset.joints[i], asset.rest[i]);
+            Ok(Link { offset: add(j.offset, [x, y, z]), turn: mat_of(j.prerotation) })
         };
         let world = |n: &str| find(n).map(|i| (bind[i].t, mat_of(bind[i].q)));
         let parent =
             asset.joints[find("l_uparm")?].parent.ok_or_else(|| Error("the arm has no shoulder".into()))?;
+        let ankle = find("l_foot")?;
         let rig = Rig {
-            params: names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect(),
+            params: asset.pose_names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect(),
             root: world("root")?.0,
+            lift: bind[ankle].t[1] - built[ankle].t[1],
             clavicle: mat_of(bind[parent].q),
             uparm: link("l_uparm")?,
             hip: link("l_upleg")?,
@@ -296,7 +301,7 @@ impl Rig {
             .map(f32::to_radians);
         let mut hips = [
             p.trunk("pelvis_left") + 7.0 * weight,
-            p.trunk("pelvis_up") - SOFT_KNEES,
+            p.trunk("pelvis_up") - SOFT_KNEES + self.lift,
             p.trunk("pelvis_forward"),
         ];
         let feet = [0, 1].map(|s| self.foot(p, s));

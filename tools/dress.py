@@ -10,6 +10,7 @@ import numpy as np
 SWEATER, TROUSERS, SHOE, SOLE = 7, 8, 9, 10
 FLOOR = -1.4  # underside of the soles
 HEM = 86.5  # the sweater's lower edge
+TURNED = 0.45  # how far off the skin a turned-in edge ends, as a share of the edge itself
 WRIST, FOREARM = np.array([54.0, 111.3, 13.2]), np.array([0.709, -0.429, 0.559])  # the left one
 
 
@@ -97,7 +98,7 @@ class Garment:
     """Cloth cut from the body: vertices (a, b, t) on its skin, and how far each stands off it.
 
     `field` gives the distance inside the garment's edge, `ease` how loose it is at each point, and `hang` what
-    its weight adds.
+    its weight adds, which is kept in `hung`.
     """
 
     def __init__(self, V, F, region, field, ease, hang=None):
@@ -112,8 +113,8 @@ class Garment:
         cloth = relax(skin + out * gap[:, None], self.faces, 10, fixed)
         away = ((cloth - skin) * out).sum(1)
         cloth += out * np.maximum(0.75 * gap - away, 0)[:, None]
-        if hang:
-            cloth += relax(hang(cloth), self.faces, 12)
+        self.hung = relax(hang(cloth), self.faces, 12) if hang else np.zeros_like(cloth)
+        cloth += self.hung
         self.offset = cloth - skin
         self.edge = np.where(fixed, 0, np.maximum(field(cloth), 0))  # cm to the nearest opening
         # Turn the edge in, so that an opening shows the thickness of the cloth.
@@ -122,7 +123,7 @@ class Garment:
         self.faces = np.r_[self.faces, [[b, a, ring[a]] for a, b in rim], [[b, ring[a], ring[b]] for a, b in rim]]
         self.a, self.b, self.t = (np.r_[x, x[turned]] for x in (self.a, self.b, self.t))
         self.edge = np.r_[self.edge, np.zeros(len(turned))]
-        self.offset = np.r_[self.offset, self.offset[turned] * 0.45]
+        self.offset, self.hung = (np.r_[x, x[turned] * TURNED] for x in (self.offset, self.hung))
 
     def on(self, x):
         """A per-vertex quantity of the body, read where this garment's vertices sit."""
@@ -131,7 +132,10 @@ class Garment:
 
 
 def drape(p):
-    """Cloth hangs from the chest and shoulder blades instead of following the body back in below them."""
+    """Cloth hangs from the chest and shoulder blades instead of following the body back in below them.
+
+    `crates/core/src/cloth.rs` does the same for people of other shapes.
+    """
     on = (1 - smooth(17, 23, np.abs(p[:, 0]))) * smooth(137, 130, p[:, 1])
     flat = p[:, [0, 2]] + [0, 1.5]
     r, turn = np.linalg.norm(flat, axis=1), np.arctan2(flat[:, 0], flat[:, 1])

@@ -1,4 +1,4 @@
-"""Tests P1 to P14 and P16 to P23 from docs/TDD-002-performance.md.
+"""Tests P1 to P14 and P16 to P24 from docs/TDD-002-performance.md.
 
 P7 and P10 are skipped unless `task voice -- --align` has run.
 """
@@ -373,6 +373,35 @@ class PerformTest(unittest.TestCase):
         self.assertNotIn("holds", body)
         self.assertEqual(play(body=True), body)  # and the same take is the same performance
 
+    def test_p24_a_take_can_cast_a_build(self):
+        self.channels()
+
+        def play(body, **kw):
+            take = Take(Spelled(), seed=5, body=body, **kw).camera(4, 3, 200, on="waist").feel("sad").arm("R", "offer")
+            take.say("m ɑ *m ɑ* d ɑ").camera(0, 2, 300, on="body").step(forward=12)
+            return take.hold(1).compile()
+        usual, man = play(True), play("man")
+        theirs = posture.BUILDS["man"]
+        self.assertEqual((man["build"], man["identity"]), (theirs["build"], theirs["identity"]))
+        self.assertNotIn("build", usual)
+        for track in set(usual) - {"identity", "aim"}:
+            self.assertEqual(usual[track], man[track], track)
+        legs, trunk = theirs["build"]["thighs"] + theirs["build"]["shins"], theirs["build"]["torso"]
+        for a, b in zip(usual["aim"], man["aim"]):
+            self.assertEqual((a[0], a[1], a[3]), (b[0], b[1], b[3]))
+            self.assertTrue(0.4 * legs < b[2] - a[2] < legs + trunk, (a, b))
+        face = posture.frames(theirs["build"])["face"][1] - posture.FRAMES["face"][1]
+        self.assertAlmostEqual(face, legs + trunk + theirs["build"]["neck"])
+        # Flesh of their own comes on top of the build's.
+        self.assertAlmostEqual(play("man", identity=[1.0])["identity"][0], theirs["identity"][0] + 1)
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "man.json"
+            scene.write_text(json.dumps(man))
+            subprocess.run([ROOT / "target/release/sinew", "fingerprint", scene], check=True, capture_output=True)
+        # The example scene is the same man.
+        example = json.loads((ROOT / "scenes/man.json").read_text())
+        self.assertEqual((example["build"], example["identity"]), (theirs["build"], theirs["identity"]))
+
     def test_p8_mistakes_with_the_body_are_named(self):
         for call in (lambda t: t.arm("R", "offer"), lambda t: t.hand("R", "open"), lambda t: t.step(forward=10),
                      lambda t: t.pose(weight=1), lambda t: t.camera(on="waist")):
@@ -392,6 +421,7 @@ class PerformTest(unittest.TestCase):
                 (lambda: take.step(), "where to"),
                 (lambda: take.step(forward=80), "at most 50 cm"),
                 (lambda: take.hold(1).step(forward=10).step(forward=10), "still stepping"),
+                (lambda: Take(Spelled(), body="men"), "unknown body 'men'; try man"),
                 (lambda: self.body(holds={"R": "sword"}), "unknown thing 'sword'; try key"),
                 (lambda: self.body(holds={"right": "key"}), "'right'; a hand is L or R")):
             with self.assertRaisesRegex(perform.Failure, message):

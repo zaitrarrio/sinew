@@ -196,10 +196,12 @@ pub(crate) fn hold(head: Head, hand: &str, thing: &str) -> Result<Asset, Error> 
     let (pose, mut open) = (figure.rig.pose(&posture, [0.0; 6]), Geometry::default());
     head.evaluate(&[0.0; SHAPES], &pose, &mut open);
     let wrist = head.carry(&head.params(&pose), &pose)[palm.wrist];
+    // The wrist enlarges what is fixed to it along with the hand, and a thing keeps its own size.
+    let size = libm::exp2f(head.asset.rest[palm.wrist][6]);
     let wide = |x: f32| if x < 0.0 { BOW.1 } else { 0.56 } + 0.3;
     let under: Vec<V3> = (open.positions.iter().zip(&head.asset.region))
         .filter(|(_, r)| **r == region::SKIN)
-        .map(|(p, _)| palm.axes.map(|a| dot(sub(wrist.unapply(*p), palm.middle), a)))
+        .map(|(p, _)| palm.axes.map(|a| size * dot(sub(wrist.unapply(*p), palm.middle), a)))
         .filter(|[x, y, z]| x.abs() < REACH + 0.3 && y.abs() < wide(*x) && (0.0..6.0).contains(z))
         .collect();
     if under.len() < 8 {
@@ -218,7 +220,7 @@ pub(crate) fn hold(head: Head, hand: &str, thing: &str) -> Result<Asset, Error> 
     let over = |p: &V3| p[2] - slope[0] * p[0] - slope[1] * p[1];
     let height = under.iter().map(over).fold(f32::MIN, f32::max) + THICK;
     let [u, v, n] = palm.axes;
-    let middle = add(palm.middle, scale(n, height));
+    let middle = add(palm.middle, scale(n, height / size));
     let up = norm(sub(n, add(scale(u, slope[0]), scale(v, slope[1]))));
     let along = norm(add(u, scale(n, slope[0])));
     let side = scale(cross(up, along), palm.flip);
@@ -226,6 +228,7 @@ pub(crate) fn hold(head: Head, hand: &str, thing: &str) -> Result<Asset, Error> 
     let mut asset = Arc::into_inner(head.asset).expect("no one else has this person yet");
     let first = asset.base.len() as u32;
     for p in &solid.points {
+        let p = p.map(|x| x / size);
         asset.base.push(add(middle, add(scale(along, p[0]), add(scale(side, p[1]), scale(up, p[2])))));
         asset.region.push(region::METAL);
         asset.paint.push([0.0, 1.0]);

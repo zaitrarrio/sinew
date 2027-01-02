@@ -60,6 +60,9 @@ Add a `body` block, even an empty one, and the scene shows a whole person standi
 - `head` still turns the neck and head, on top of whatever the spine does.
 - `"holds": {"R": "key"}`, beside `body`, puts a house key in the right palm for the whole scene. See
   [scenes/holding.json](scenes/holding.json).
+- `"build": {"shoulders": 3.5, "thighs": 3}`, beside `body`, makes those bones that many cm wider or longer than the
+  average person's. Parts are shoulders, hips, torso, neck, upper_arms, forearms, thighs, shins and hands. `identity` shapes
+  the flesh. [scenes/man.json](scenes/man.json) is a man of 180 cm; see [ADR-012](docs/decisions/ADR-012-builds.md).
 
 ## Directing a performance
 
@@ -122,7 +125,8 @@ audition. See [ADR-009](docs/decisions/ADR-009-acting.md).
 ### With the whole body
 
 `Take(voice, body=True)` casts the whole person. Breath, sway and the beat of stressed words come by themselves, and
-`feel` changes how they stand.
+`feel` changes how they stand. `body="man"` casts a fit man of 180 cm instead of the average person, who is an average of men
+and women; named framings move to his height.
 
 ```python
 t = Take(voice, body=True, holds={"R": "key"})
@@ -181,7 +185,10 @@ deletes the pod. `--try shaded --try normal` compares guides on one pod and writ
 `--look` gives the
 person's likeness with fastvideo-rs images from `tools-v0.1.112` (2027-01-01) on; the launcher takes the newest build
 unless `FV_SERVE_IMAGE` pins one. `--resolution 480P` is the cheap first try. To use a server that is already running, call
-`tools/finish.py` with `--base`. See [ADR-006](docs/decisions/ADR-006-h3-runpod.md).
+`tools/finish.py` with `--base`.
+
+For a whole person, add `--aspect 9:16`. H3 is told about the body and what is held, and a scene that cuts needs one `--shot`
+for each shot, saying what happens in it. `--prepare-only` renders the clip and writes the prompt without renting anything. See [ADR-006](docs/decisions/ADR-006-h3-runpod.md).
 
 ## Live control
 

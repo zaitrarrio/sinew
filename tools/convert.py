@@ -29,6 +29,13 @@ BODY_POSE = [*POSE, "root_tx", "root_ty", "root_tz", "root_rx", "root_ry", "root
              *(f"{s}_{p}" for s in "lr" for p in LIMBS)]
 # Joints that `crates/core/src/body.rs` places the limbs by. The right limbs mirror the left.
 JOINTS = ["root", "l_uparm", "l_lowarm", "l_wrist", "l_upleg", "l_lowleg", "l_foot", "l_subtalar", "l_ball"]
+# Bone lengths a scene may change (`crates/core/src/build.rs`): MHR's parameters, and how many cm one of them adds.
+# A hand is a power of two of its length, 17.8 cm from the wrist to the tip of the middle finger.
+BUILD = {"shoulders": (["scale_shoulder_width"], 20.0), "hips": (["scale_hip_width"], 20.0),
+         "torso": (["scale_spine_length"], 10.0), "neck": (["scale_neck_length"], 10.0),
+         "upper_arms": (["scale_uparms"], 10.0), "forearms": (["scale_lowarms"], 10.0),
+         "thighs": (["scale_uplegs"], 10.0), "shins": (["scale_lowlegs"], 10.0),
+         "hands": (["scale_l_hands", "scale_r_hands"], 17.8)}
 SKIN, EYE_L, EYE_R, TEETH, TONGUE, CAVITY, TISSUE = range(7)
 EYE_RADIUS = 1.21
 ARCH = 0.215  # dental arch curvature, 1/cm
@@ -413,8 +420,15 @@ def main():
                 expressions=ex, pose=pose, mhr_vertices=len(used), head_joint=head)
     if a.body:
         arrays["worn"] = worn.astype("f4")
+        hung = np.zeros_like(allv)
+        hung[len(used):nmhr] = np.concatenate([g.hung for g in clothes])
+        arrays |= sparse("hung", [hung])
         arrays |= sparse("breath", [dress.breath(allv) * (np.arange(len(allv)) < nmhr)[:, None]])
-        meta |= dict(floor=dress.FLOOR, joints={n: joints.index(n) for n in JOINTS})
+        grow = [(int(i), k, float(PT[i, params.index(p)]) / cm) for k, (ps, cm) in enumerate(BUILD.values())
+                for p in ps for i in np.nonzero(PT[:, params.index(p)])[0]]
+        arrays |= dict(build_joint=np.array([x[0] for x in grow], "u4"), build_index=np.array([x[1] for x in grow], "u4"),
+                       build_value=np.array([x[2] for x in grow], "f4"))
+        meta |= dict(floor=dress.FLOOR, joints={n: joints.index(n) for n in JOINTS}, build=list(BUILD))
     write(a.out, arrays, meta)
     print("vertices", len(allv), "from MHR", nmhr, "faces", len(allf), "corrective components", len(comps))
 
@@ -429,6 +443,12 @@ def main():
         ang = 0.6 * (torch.rand(B, len(cols)) - 0.5) * 2
         ident[0] = 0; expr[0] = 0; ang[0] = 0
         pose[:, cols] = ang
+        if a.body:
+            build = 3.0 * (torch.rand(B, len(BUILD)) - 0.5) * 2
+            build[:2] = 0
+            for k, (ps, cm) in enumerate(BUILD.values()):
+                by = build[:, k:k + 1] / cm
+                pose[:, [params.index(p) for p in ps]] = torch.log2(1 + by) if "hands" in ps[0] else by
         with torch.no_grad():
             out, _ = model(ident, pose, expr)
         out = out.numpy()
@@ -439,7 +459,7 @@ def main():
             for g, first in zip(clothes, np.cumsum([len(used), *(len(g.a) for g in clothes)])):
                 own = np.nonzero((g.t == 0) & g.kept)[0]
                 at, row = np.r_[at, first + own], np.r_[row, g.a[own]]
-            arrays |= dict(index=at[::6].astype("u4"), vertices=out[:, row[::6]])
+            arrays |= dict(build=build.numpy(), index=at[::6].astype("u4"), vertices=out[:, row[::6]])
         else:
             arrays["vertices"] = out[:, used]
         write(a.fixture, arrays, dict(source="mhr.MHR, PyTorch"))
