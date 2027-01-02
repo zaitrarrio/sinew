@@ -17,4 +17,4 @@ Pairs with ADR-001 to ADR-004. Tests are written before the code they cover.
 | T11 | Browser version works | headless Chrome renders with WebGPU, no console errors | end to end |
 | T12 | 60 fps on the target GPU | bench page | needs real GPU hardware |
 
-Out of scope: finite-element skin, strand contact, lip-sync (see TDD-002), webcam tracking, body below the shoulders.
+Out of scope: finite-element skin, strand contact, lip-sync (see TDD-002), webcam tracking, body below the shoulders (see TDD-003).

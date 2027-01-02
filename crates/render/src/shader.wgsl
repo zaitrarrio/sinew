@@ -11,6 +11,10 @@ struct Globals {
   hair_color: vec4f,
   key: vec4f,          // direction to the key light
   size: vec4f,         // target width, height, supersampling, proxy mode
+  shadow: vec4f,       // cm of depth in the shadow map, then how much to scale its blur and its bias
+  proxy: vec4f,        // middle and extent of the depth pass, in cm
+  floor: vec4f,        // y height; w is 1 for a whole, dressed person and 0 for the head alone
+  feet: array<vec4f, 4>, // left heel and toe, right heel and toe: x, height off the floor, z
 }
 struct Vertex { position: vec4f, normal: vec4f }
 struct Static { rest: vec4f, paint: vec4f }   // rest xyz + region; lip, occlusion, hair cover
@@ -26,7 +30,6 @@ struct Strand { tri: vec3u, kind: u32, bary: vec3f, width: f32, guides: vec3u, t
 
 const NODES = 10u;
 const PI = 3.14159265;
-const LIGHT_DEPTH = 80.0; // cm covered by the shadow map's depth range
 
 fn qrot(q: vec4f, v: vec3f) -> vec3f {
   let c = cross(q.xyz, v);
@@ -56,9 +59,9 @@ fn light_depth(p: vec3f, bias: f32, spread: f32) -> array<f32, 2> {
   var lit = 0.0; var thick = 0.0;
   let spin = hash3(p * 37.0) * 6.283;
   for (var i = 0; i < 12; i++) {
-    let a = spin + f32(i) * 2.39996; let r = sqrt((f32(i) + 0.5) / 12.0) * spread;
+    let a = spin + f32(i) * 2.39996; let r = sqrt((f32(i) + 0.5) / 12.0) * spread * g.shadow.y;
     let d = textureLoad(shadow_map, vec2i(uv + vec2f(cos(a), sin(a)) * r), 0);
-    let gap = (c.z - d) * LIGHT_DEPTH - bias;
+    let gap = (min(c.z, 1.0) - d) * g.shadow.x - bias * g.shadow.z;
     lit += select(0.0, 1.0, gap <= 0.0);
     thick += max(gap, 0.0);
   }
@@ -95,7 +98,8 @@ struct MeshOut {
   @location(5) scalp: f32,
 }
 fn cloth(rest: vec3f) -> f32 {
-  // Everything outside an ellipse around the neck, below the jaw.
+  // Everything outside an ellipse around the neck, below the jaw. A whole person wears real cloth instead.
+  if (g.floor.w > 0.5) { return -9.0; }
   let around = (length(vec2f(rest.x / 8.3, (rest.z + 0.6) / 7.6)) - 1.0) * 7.6;
   return max(min(around, 151.5 - rest.y - 0.8 * max(rest.z - 1.0, 0.0)), 143.0 - rest.y);
 }
@@ -207,6 +211,62 @@ fn plain(in: MeshOut, n: vec3f, v: vec3f, albedo: vec3f, rough: f32, f0: f32, bl
   return c;
 }
 
+/// The collar, hem and cuffs are ribbed; the rest is a fine knit.
+fn knit(in: MeshOut, n: vec3f, v: vec3f, px: f32) -> vec3f {
+  let r = in.rest; let edge = in.paint.x;
+  let neck = r.y > 125.0; let sleeve = abs(r.x) > 30.0;
+  let wide = select(5.0, 1.5, neck);
+  // Around the forearm, the hips or the neck.
+  let along = vec3f(0.709, -0.429, 0.559); let a = vec3f(abs(r.x), r.yz) - vec3f(54.0, 111.3, 13.2);
+  let arm = a - along * dot(a, along);
+  var turn = atan2(r.x, r.z - 1.0) * 150.0;
+  if (sleeve) { turn = atan2(dot(arm, vec3f(0.0, 0.793, 0.609)), dot(arm, vec3f(0.705, 0.432, -0.562))) * 50.0; }
+  let fine = clamp(1.4 - px * 6.0, 0.0, 1.0);
+  let band = smoothstep(wide + 0.05, wide - 0.05, edge);
+  let weave = (noise(r * 9.0) - 0.5) * fine;
+  let seam = smoothstep(0.10, 0.0, abs(edge - wide - 0.02)) * fine;
+  let base = vec3f(0.034, 0.026, 0.026) * (1.0 + 0.45 * weave + 0.16 * sin(turn) * band * fine - 0.5 * seam);
+  return plain(in, n, v, base * mix(0.4, 1.0, smoothstep(0.0, 0.16, edge)), 0.85, 0.035, 0.1);
+}
+fn trousers(in: MeshOut, n: vec3f, v: vec3f, px: f32) -> vec3f {
+  let r = in.rest; let fine = clamp(1.4 - px * 6.0, 0.0, 1.0);
+  let twill = (noise(vec3f(r.x + r.y, r.y * 0.3, r.z) * 16.0) - 0.5) * fine;
+  let hem = smoothstep(0.08, 0.0, abs(in.paint.x - 2.4)) * fine;
+  let base = vec3f(0.040, 0.043, 0.053) * (1.0 + 0.28 * twill - 0.4 * hem);
+  return plain(in, n, v, base * mix(0.5, 1.0, smoothstep(0.0, 0.2, in.paint.x)), 0.78, 0.035, 0.08);
+}
+/// Brown shoes: a toe cap, and laces over the instep.
+fn leather(in: MeshOut, n: vec3f, v: vec3f, px: f32) -> vec3f {
+  let r = in.rest; let fine = clamp(1.4 - px * 5.0, 0.0, 1.0);
+  let across = abs(abs(r.x) - 19.9); let z = r.z;
+  let laced = smoothstep(2.3, 2.1, across) * smoothstep(-2.6, -2.3, z) * smoothstep(6.0, 5.7, z);
+  let lace = laced * smoothstep(0.25, 0.55, sin(z * 4.6 + across * 0.5));
+  let cap = smoothstep(0.16, 0.06, abs(z - 9.0 + 0.10 * across * across));
+  let edge = smoothstep(0.16, 0.06, abs(across - 2.6)) * smoothstep(-3.0, -2.6, z) * smoothstep(6.6, 6.2, z);
+  var base = vec3f(0.050, 0.026, 0.015) * (1.0 - 0.6 * max(cap, edge) * fine) * (1.0 - 0.55 * laced);
+  base = mix(base, vec3f(0.030, 0.024, 0.021), lace * fine);
+  return plain(in, n, v, base, mix(0.42, 0.75, laced), 0.04, 0.05);
+}
+/// Nickel-plated brass, a little worn. Metal has no colour of its own, so it is all reflections: the lights, and a
+/// dim room with a bright ceiling.
+fn metal(in: MeshOut, n0: vec3f, v: vec3f, px: f32) -> vec3f {
+  let r = in.rest; let fine = clamp(1.4 - px * 20.0, 0.0, 1.0);
+  let n = normalize(n0 + (vec3f(noise(r * 30.0), noise(r * 30.0 + 7.0), noise(r * 30.0 + 13.0)) - 0.5) * 0.10 * fine);
+  let key = normalize(g.key.xyz);
+  let s = light_depth(in.world + n * 0.06, 0.06, 2.5);
+  let tint = mix(vec3f(0.66, 0.60, 0.50), vec3f(0.60, 0.47, 0.27), smoothstep(0.45, 0.75, noise(r * 2.3)) * 0.6);
+  let m = reflect(-v, n);
+  var c = tint * (ambient(m) * 1.3 + FILL * 0.5 * smoothstep(0.1, 0.9, dot(m, normalize(DIR_FILL))));
+  c += tint * KEY * (0.30 * max(dot(n, key), 0.0) / PI + 0.9 * ggx(n, v, key, 0.34, 0.9)) * s[0];
+  c += tint * (RIM_A * ggx(n, v, normalize(DIR_A), 0.34, 0.9) + RIM_B * ggx(n, v, normalize(DIR_B), 0.34, 0.9));
+  return c;
+}
+/// Slow folds, as a slope to lean the normal by.
+fn folds(r: vec3f) -> vec3f {
+  let f = vec3f(0.30, 0.16, 0.30); let e = 0.4; let b = noise(r * f);
+  return vec3f(noise((r + vec3f(e, 0, 0)) * f) - b, noise((r + vec3f(0, e, 0)) * f) - b, noise((r + vec3f(0, 0, e)) * f) - b) / e;
+}
+
 @fragment fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   // Size of a pixel on the surface, in cm. Derivatives must be taken before any branch.
   let px = length(fwidth(in.rest));
@@ -233,6 +293,11 @@ fn plain(in: MeshOut, n: vec3f, v: vec3f, albedo: vec3f, rough: f32, f0: f32, bl
   if (in.region == 3u) { return vec4f(plain(in, n, v, vec3f(0.60, 0.53, 0.42), 0.22, 0.045, 0.35), 1.0); }
   if (in.region == 4u) { return vec4f(plain(in, n, v, vec3f(0.34, 0.095, 0.085), 0.32, 0.04, 0.3), 1.0); }
   if (in.region == 5u) { return vec4f(plain(in, n, v, vec3f(0.26, 0.06, 0.05), 0.5, 0.02, 0.35), 1.0); }
+  if (in.region == 7u) { return vec4f(knit(in, normalize(n - folds(in.rest) * 0.9), v, px), 1.0); }
+  if (in.region == 8u) { return vec4f(trousers(in, normalize(n - folds(in.rest) * 1.1), v, px), 1.0); }
+  if (in.region == 9u) { return vec4f(leather(in, n, v, px), 1.0); }
+  if (in.region == 10u) { return vec4f(plain(in, n, v, vec3f(0.016, 0.013, 0.012), 0.7, 0.03, 0.05), 1.0); }
+  if (in.region == 11u) { return vec4f(metal(in, n, v, px), 1.0); }
   return vec4f(plain(in, n, v, vec3f(0.42, 0.16, 0.13), 0.3, 0.04, 0.3), 1.0);
 }
 
@@ -334,18 +399,52 @@ struct Screen { @builtin(position) clip: vec4f, @location(0) uv: vec2f }
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
   return Screen(vec4f(p * vec2f(2, -2) + vec2f(-1, 1), 1.0, 1.0), p);
 }
-@fragment fn fs_background(in: Screen) -> @location(0) vec4f {
+fn backdrop(uv: vec2f) -> vec3f {
   let a = vec2f(g.size.x / g.size.y, 1.0);
-  let d = length((in.uv - vec2f(0.5, 0.46)) * a);
-  let c = mix(vec3f(0.036, 0.021, 0.017), vec3f(0.0065, 0.0048, 0.0045), smoothstep(0.0, 0.85, d));
-  return vec4f(c + (hash3(vec3f(in.clip.xy, 1.0)) - 0.5) * 0.0009, 1.0);
+  let d = length((uv - vec2f(0.5, 0.46)) * a);
+  return mix(vec3f(0.036, 0.021, 0.017), vec3f(0.0065, 0.0048, 0.0045), smoothstep(0.0, 0.85, d));
+}
+@fragment fn fs_background(in: Screen) -> @location(0) vec4f {
+  return vec4f(backdrop(in.uv) + (hash3(vec3f(in.clip.xy, 1.0)) - 0.5) * 0.0009, 1.0);
+}
+
+// ---- floor ----
+struct FloorOut { @builtin(position) clip: vec4f, @location(0) world: vec3f }
+@vertex fn vs_floor(@builtin(vertex_index) i: u32) -> FloorOut {
+  let corner = vec2f(f32(u32(0x32u >> i) & 1u), f32(u32(0x2cu >> i) & 1u)) * 2.0 - 1.0;
+  let p = vec3f(corner.x * 1400.0, g.floor.y, corner.y * 1400.0);
+  return FloorOut(g.view_proj * vec4f(p, 1.0), p);
+}
+/// Light kept out by one shoe. The darkest part is right under it and softens as it lifts.
+fn under(p: vec3f, heel: vec4f, toe: vec4f) -> f32 {
+  let way = toe.xz - heel.xz;
+  let t = clamp(dot(p.xz - heel.xz, way) / max(dot(way, way), 1e-3), 0.0, 1.0);
+  let d = max(distance(p.xz, heel.xz + way * t) - 3.4, 0.0);
+  let high = max(mix(heel.y, toe.y, t) - 0.6, 0.0);
+  return exp(-high / 5.0) * exp(-d * d / (9.0 + 6.0 * high));
+}
+/// A pool of light around the person, which fades into the backdrop.
+@fragment fn fs_floor(in: FloorOut) -> @location(0) vec4f {
+  let p = in.world;
+  let at = (g.feet[0].xz + g.feet[1].xz + g.feet[2].xz + g.feet[3].xz) * 0.25;
+  let far = distance(p.xz, at);
+  let s = light_depth(p, 0.10, 7.0);
+  let key = normalize(g.key.xyz);
+  let close = (1.0 - 0.9 * under(p, g.feet[0], g.feet[1])) * (1.0 - 0.9 * under(p, g.feet[2], g.feet[3]))
+    * (1.0 - 0.40 * exp(-far * far / 900.0));
+  let pool = exp(-far * far / 19000.0);
+  let grain = 1.0 + 0.10 * (noise(vec3f(p.x, 0.0, p.z) * 0.9) - 0.5);
+  let albedo = vec3f(0.072, 0.054, 0.046) * grain;
+  let lit = albedo / PI * KEY * key.y * s[0] * close;
+  let low = backdrop(in.clip.xy / g.size.xy) * mix(1.0, close, pool);
+  return vec4f(low + lit * pool + (hash3(vec3f(in.clip.xy, 1.0)) - 0.5) * 0.0009, 1.0);
 }
 
 // ---- proxies: guides for a video model ----
 fn depth_value(p: vec3f) -> vec4f {
-  // White is near. The 40 cm range is centred on the head.
-  let z = -(g.view * vec4f(p, 1.0)).z; let mid = length(g.eye.xyz - vec3f(0, 158, 4));
-  return vec4f(vec3f(clamp(1.0 - (z - (mid - 16.0)) / 40.0, 0.0, 1.0)), 1.0);
+  // White is near.
+  let z = -(g.view * vec4f(p, 1.0)).z; let mid = length(g.eye.xyz - g.proxy.xyz);
+  return vec4f(vec3f(clamp(1.0 - (z - (mid - 0.4 * g.proxy.w)) / g.proxy.w, 0.0, 1.0)), 1.0);
 }
 fn normal_value(n: vec3f) -> vec4f { return vec4f((g.view * vec4f(n, 0.0)).xyz * 0.5 + 0.5, 1.0); }
 @fragment fn fs_mesh_proxy(in: MeshOut) -> @location(0) vec4f {
@@ -367,7 +466,17 @@ fn normal_value(n: vec3f) -> vec4f { return vec4f((g.view * vec4f(n, 0.0)).xyz *
   }
   if (in.region <= 2u) { return vec4f(0.1, 0.9, 0.9, 1); }
   if (in.region == 3u) { return vec4f(1, 1, 1, 1); }
+  if (in.region == 7u) { return vec4f(0.2, 0.2, 0.8, 1); }
+  if (in.region == 8u) { return vec4f(0.1, 0.5, 0.5, 1); }
+  if (in.region == 11u) { return vec4f(1.0, 0.9, 0.1, 1); }
+  if (in.region >= 9u) { return vec4f(0.6, 0.3, 0.1, 1); }
   return vec4f(0.4, 0.0, 0.1, 1);
+}
+@fragment fn fs_floor_proxy(in: FloorOut) -> @location(0) vec4f {
+  let mode = u32(g.size.w);
+  if (mode == 1u) { return depth_value(in.world); }
+  if (mode == 2u) { return normal_value(vec3f(0.0, 1.0, 0.0)); }
+  return vec4f(0.25, 0.25, 0.25, 1);
 }
 @fragment fn fs_hair_proxy(in: HairOut) -> @location(0) vec4f {
   let mode = u32(g.size.w);

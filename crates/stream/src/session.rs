@@ -129,7 +129,7 @@ pub fn run(
 
     let period = Duration::from_secs(1) / stage.fps;
     let (mut last, mut next) = (Instant::now(), Instant::now());
-    let mut camera = Camera { orbit: 0.0, elevation: 0.0, distance: 68.0 };
+    let mut camera = Camera::from([0.0, 0.0, 68.0]);
     let mut pixels = vec![];
     while !stop.load(Ordering::Relaxed) && !reader.is_finished() {
         for c in inbox.try_iter() {

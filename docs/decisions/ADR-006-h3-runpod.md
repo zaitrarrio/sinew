@@ -105,3 +105,15 @@ clip, of which about 300 s is denoising. One seed each.
   the picture. The lips then met on all 7 p, b and m sounds, as they do in Sinew's own render; with H3's sound, on 5.
 - The silent clip left the guide's timing although 5 s clips had not. Length is a likely cause, but was not tested. Without
   speech in H3's sound, nothing shows `finish.py` how far to move the recording.
+
+## Whole people, upright frames and cuts (2027-01-02, not yet run on a GPU)
+Takes now have a body, hold things and cut between shots (ADR-011), and the prompt spoke of one head in one shot.
+
+- `--aspect 9:16` sends a 480x832 clip and asks for an upright video. 16:9 stays the default.
+- `finish.py` reads the scene. With a `body`, `<Subject 2>` covers stance, steps, arms, hands and fingers. What `holds` names is a
+  subject of its own, kept in size and place, with a real surface.
+- Cuts are camera keys that follow each other at once. MiniMax's format gives each shot its own text and the later ones their
+  time, `[Shot 2] At 00:01.500, the shot cuts to ...`, so a clip with cuts needs one `--shot` for each, with any words in the
+  shot where they are spoken. The time is that of the first frame of the new shot.
+- Prompts for scenes without these are the same as before, to the letter.
+- The prompt is written beside the clip, so that it can be read before a GPU is rented.

@@ -207,11 +207,11 @@ async fn serve(app: Arc<App>, mut ws: WebSocket, slot: OwnedSemaphorePermit) -> 
                         Ok(Incoming::Camera { orbit, elevation, distance })
                             if [orbit, elevation, distance].iter().all(|x| x.is_finite()) =>
                         {
-                            Message::Camera(Camera {
-                                orbit: orbit % 360.0,
-                                elevation: elevation.clamp(-30.0, 45.0),
-                                distance: distance.clamp(30.0, 160.0),
-                            })
+                            Message::Camera(Camera::from([
+                                orbit % 360.0,
+                                elevation.clamp(-30.0, 45.0),
+                                distance.clamp(30.0, 160.0),
+                            ]))
                         }
                         Ok(Incoming::Idle { on }) => Message::Idle(on),
                         Ok(Incoming::Play) => Message::Play,
@@ -247,7 +247,7 @@ async fn main() -> Result<()> {
     let bytes = std::fs::read(&c.asset)
         .with_context(|| format!("cannot read {}; build it with `task asset`", c.asset.display()))?;
     let demo = Scene::parse(&std::fs::read_to_string(&c.scene).context("cannot read the scene")?)?;
-    let head = Arc::new(Head::new(Arc::new(Asset::parse(&bytes)?), &demo.identity));
+    let head = Arc::new(Head::cast(Asset::parse(&bytes)?, &demo)?);
     let hair = Arc::new(Hair::new(&head, &demo.hair, Profile::LIVE));
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let (adapter, device, queue) =

@@ -1,5 +1,5 @@
 """finish.py with stand-ins for fastvideo-rs's launcher and server. Spends nothing."""
-import array, io, json, math, os, pathlib, random, re, stat, struct, subprocess, sys, tempfile, unittest, wave
+import array, io, itertools, json, math, os, pathlib, random, re, stat, struct, subprocess, sys, tempfile, unittest, wave
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -139,6 +139,72 @@ class PromptTest(unittest.TestCase):
         self.assertNotIn("Audio", silent)
 
 
+class StageTest(unittest.TestCase):
+    """Whole people, what they hold, and cuts."""
+
+    SCENE = {"duration": 20, "body": {}, "holds": {"R": "key"},
+             "camera": [[0, 0, 4, 200], [5, 6, 4, 190], [5.001, 6, 30, 60], [8.5, 2, 30, 60], [8.501, 5, 9, 215]]}
+    SHOTS = ["a closed hand, which opens.", "a view from the waist up. <Subject 1> (S1) says, <d>[English] Keep it.</d>"]
+
+    def test_cuts_are_found_on_the_frame_that_shows_them(self):
+        self.assertEqual(finish.Stage.of(self.SCENE, 0, 15),
+                         finish.Stage(True, (("right", "key"),), (121 / 24, 205 / 24)))
+        self.assertEqual(finish.Stage.of(self.SCENE, 7, 6).cuts, (37 / 24,))
+        self.assertEqual(finish.Stage.of(self.SCENE, 9, 6).cuts, ())
+        self.assertEqual(finish.Stage.of({"duration": 5}, 0, 5), finish.Stage())
+
+    def test_the_cuts_are_the_ones_a_take_makes(self):
+        import perform, voice
+        t = perform.Take(voice.Espeak(), body=True).hold(1).camera(0, 4, 300, on="body").hold(1)
+        t.camera(0, 4, 90, on="face", cut=True).hold(3.5)
+        self.assertEqual(finish.Stage.of(t.compile(), 0, 5).cuts, (2.0,))
+
+    def prompt(self, shots=SHOTS, **kw):
+        return finish.direction("shaded", "A man.", "", finish.Stage.of(self.SCENE, 7, 6), shots, **kw)
+
+    def test_every_shot_is_described_at_its_time(self):
+        text = self.prompt()
+        self.assertEqual(re.findall(r"^(\w+):$", text, re.M), PromptTest.SECTIONS)
+        lines = text.split("detailed_description:")[1].split("overall_soundscape:")[0].strip().splitlines()
+        self.assertTrue(lines[0].startswith("The target video is photorealistic"))
+        self.assertEqual(lines[1:], [f"[Shot 1] The video opens on {self.SHOTS[0]}",
+                                     f"[Shot 2] At 00:01.542, the shot cuts to {self.SHOTS[1]}"])
+        self.assertIn("(appears in [Shot 1], [Shot 2])", text)
+        self.assertIn("cuts and timing", text)
+
+    def test_the_body_and_what_it_holds_are_named(self):
+        text = self.prompt()
+        for words in ("each finger", "the stance", "<Subject 3> is a small, worn metal house key", "in the right hand",
+                      "<Subject 3> (appears in [Shot 1], [Shot 2]): partially_preserved"):
+            self.assertIn(words, text)
+        head = finish.direction("shaded", "A man.")
+        for words in ("finger", "stance", "<Subject 3>", "[Shot 2]", "cuts"):
+            self.assertNotIn(words, head)
+
+    def test_words_in_a_shot_count_as_speech(self):
+        self.assertIn("<Audio 1>: fully_copy", self.prompt())
+        self.assertNotIn("does not speak", self.prompt())
+        silent = self.prompt(["a hand.", "a face."])
+        self.assertIn("does not speak", silent)
+        self.assertNotIn("Audio", silent)
+
+    def test_each_shot_must_be_described(self):
+        for shots in ([], self.SHOTS[:1], [*self.SHOTS, "a third."]):
+            with self.assertRaisesRegex(finish.Failure, r"cuts at 1\.54 s: it needs 2 --shot"):
+                self.prompt(shots)
+
+    def test_a_vertical_clip_is_asked_for_and_rendered_upright(self):
+        for aspect, (w, h) in finish.MOTION.items():
+            a, b = (int(x) for x in aspect.split(":"))
+            self.assertAlmostEqual(w / h, a / b, delta=0.05)
+        with tempfile.TemporaryDirectory() as out:
+            server = FakeServer()
+            finish.finish_takes(server, ["shaded"], pathlib.Path(out), "a man", None, 6, "480P", "turbo", 7,
+                                aspect="9:16", stage=finish.Stage.of(self.SCENE, 7, 6), shots=self.SHOTS)
+        self.assertEqual(server.requests[0]["aspect_ratio"], "9:16")
+        self.assertIn("[Shot 2] At 00:01.542", server.requests[0]["prompt"])
+
+
 class FakeServer:
     def __init__(self, fail=()):
         self.fail, self.uploads, self.requests = fail, [], []
@@ -261,13 +327,13 @@ class GuideTest(unittest.TestCase):
 
     def test_a_portrait_is_padded_to_the_shape_of_the_video(self):
         with tempfile.TemporaryDirectory() as temp:
-            for size in ("300x300", "301x777", "900x200"):
+            for size, aspect in itertools.product(("300x300", "301x777", "900x200"), finish.LOOK_SIZE):
                 photo, padded = pathlib.Path(temp, "in.png"), pathlib.Path(temp, "out.png")
                 subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=s={size}",
                                 "-frames:v", "1", photo], check=True)
-                finish.widen(photo, padded)
+                finish.widen(photo, padded, aspect)
                 header = padded.read_bytes()
-                self.assertEqual(struct.unpack(">II", header[16:24]), finish.LOOK_SIZE, size)
+                self.assertEqual(struct.unpack(">II", header[16:24]), finish.LOOK_SIZE[aspect], size)
 
 
 class VariantChoiceTest(unittest.TestCase):

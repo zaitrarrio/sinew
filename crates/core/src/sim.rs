@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use crate::{
     Error,
+    body::{Pose, Posture},
     control::{Controls, Scene},
     err,
     hair::{Guides, Hair, HairStyle, NODES},
-    head::{Geometry, Head, Pose},
+    head::{Geometry, Head},
     math::V3,
     muscles::{Activations, Map, SHAPES, activate},
 };
@@ -51,10 +52,11 @@ const REST_LID: f32 = 0.10;
 
 /// The state that evolves over time, apart from hair.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Body {
+struct State {
     muscles: Activations,
     head: V3,
     gaze: [f32; 2],
+    body: Posture,
 }
 
 impl Actor {
@@ -70,7 +72,7 @@ impl Actor {
         Actor { head, map, look, lids }
     }
 
-    fn pose(&self, b: &Body, out: &mut Geometry) {
+    fn pose(&self, b: &State, out: &mut Geometry) {
         let mut w: [f32; SHAPES] = self.map.weights(&b.muscles);
         for shut in self.lids {
             w[shut] = w[shut].max(REST_LID);
@@ -83,7 +85,11 @@ impl Actor {
             w[eye[3]] = (-b.gaze[1] / 28.0).clamp(0.0, 1.0);
         }
         let r = b.head.map(f32::to_radians);
-        let pose: Pose = [0.4 * r[0], 0.4 * r[1], 0.4 * r[2], 0.6 * r[0], 0.6 * r[1], 0.6 * r[2]];
+        let neck = [0.4 * r[0], 0.4 * r[1], 0.4 * r[2], 0.6 * r[0], 0.6 * r[1], 0.6 * r[2]];
+        let pose = match &self.head.asset.body {
+            Some(figure) => figure.rig.pose(&b.body, neck),
+            None => Pose::from(&neck[..]),
+        };
         self.head.evaluate(&w, &pose, out);
     }
 }
@@ -94,7 +100,7 @@ pub struct Sim {
     pub hair: Arc<Hair>,
     guides: Guides,
     profile: Profile,
-    body: Body,
+    state: State,
     previous: Geometry,
     frame: Frame,
 }
@@ -109,10 +115,10 @@ impl Sim {
     pub fn with_hair(head: Arc<Head>, hair: Arc<Hair>, profile: Profile) -> Sim {
         let actor = Actor::new(head);
         let mut frame = Frame::default();
-        actor.pose(&Body::default(), &mut frame.geometry);
+        actor.pose(&State::default(), &mut frame.geometry);
         let guides = Guides::new(&hair);
         guides.offsets(&hair, &frame.geometry, &mut frame.guides);
-        Sim { actor, guides, hair, profile, body: Body::default(), previous: frame.geometry.clone(), frame }
+        Sim { actor, guides, hair, profile, state: State::default(), previous: frame.geometry.clone(), frame }
     }
 
     /// Move into the first pose over half a second, then let the hair settle.
@@ -121,19 +127,21 @@ impl Sim {
             let t = (i as f32 / 60.0).min(1.0);
             let mut c = *start;
             c.head = c.head.map(|x| x * t);
+            c.body = Posture::default().toward(&start.body, t);
             self.step(&c);
         }
     }
 
     /// Advance by one tick (1/120 s).
     pub fn step(&mut self, c: &Controls) {
-        for (a, target) in self.body.muscles.0.iter_mut().zip(c.muscles.0) {
+        for (a, target) in self.state.muscles.0.iter_mut().zip(c.muscles.0) {
             *a = activate(*a, target, DT);
         }
-        self.body.head = c.head;
-        self.body.gaze = c.gaze;
+        self.state.head = c.head;
+        self.state.gaze = c.gaze;
+        self.state.body = c.body;
         std::mem::swap(&mut self.previous, &mut self.frame.geometry);
-        self.actor.pose(&self.body, &mut self.frame.geometry);
+        self.actor.pose(&self.state, &mut self.frame.geometry);
         self.guides.step(&self.hair, &self.previous, &self.frame.geometry, c.wind, DT, self.profile.substeps);
         self.guides.offsets(&self.hair, &self.frame.geometry, &mut self.frame.guides);
         self.frame.gaze = c.gaze.map(f32::to_radians);
@@ -153,7 +161,7 @@ impl Sim {
 pub struct Take {
     actor: Actor,
     pub hair: Arc<Hair>,
-    cache: Vec<(Body, Vec<[V3; NODES]>)>,
+    cache: Vec<(State, Vec<[V3; NODES]>)>,
 }
 
 impl Take {
@@ -167,6 +175,15 @@ impl Take {
         if !(1..=TICKS_PER_SECOND).contains(&fps) {
             return err(format!("fps must be between 1 and {TICKS_PER_SECOND}"));
         }
+        scene.suits(&head.asset)?;
+        if scene.holds != head.asset.holds {
+            return err("the person does not hold what the scene says; make them with `Head::cast`");
+        }
+        if scene.build != head.asset.build {
+            return err(
+                "the person does not have the build that the scene says; make them with `Head::cast`",
+            );
+        }
         let frames = (scene.duration * fps as f32).round() as usize;
         if frames == 0 {
             return err("the scene is shorter than one frame");
@@ -174,7 +191,7 @@ impl Take {
         let mut sim = Sim::new(head.clone(), &scene.hair, profile);
         sim.preroll(&scene.controls(0.0));
         let mut cache = Vec::with_capacity(frames);
-        cache.push((sim.body, sim.frame.guides.clone()));
+        cache.push((sim.state, sim.frame.guides.clone()));
         let mut tick = 0;
         for f in 1..frames {
             let due = (f * TICKS_PER_SECOND as usize * 2 + fps as usize) / (fps as usize * 2);
@@ -182,7 +199,7 @@ impl Take {
                 tick += 1;
                 sim.step(&scene.controls(tick as f32 * DT));
             }
-            cache.push((sim.body, sim.frame.guides.clone()));
+            cache.push((sim.state, sim.frame.guides.clone()));
         }
         Ok(Take { actor: Actor::new(head), hair: sim.hair.clone(), cache })
     }
@@ -196,10 +213,10 @@ impl Take {
 
     /// Frame `n`, clamped to the end of the take.
     pub fn frame(&self, n: usize) -> Frame {
-        let (body, guides) = &self.cache[n.min(self.cache.len() - 1)];
+        let (state, guides) = &self.cache[n.min(self.cache.len() - 1)];
         let mut f =
-            Frame { guides: guides.clone(), gaze: body.gaze.map(f32::to_radians), ..Frame::default() };
-        self.actor.pose(body, &mut f.geometry);
+            Frame { guides: guides.clone(), gaze: state.gaze.map(f32::to_radians), ..Frame::default() };
+        self.actor.pose(state, &mut f.geometry);
         f
     }
 }

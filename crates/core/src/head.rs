@@ -2,13 +2,15 @@
 use std::sync::Arc;
 
 use crate::{
+    Error,
     asset::Asset,
+    body::Pose,
+    cloth,
+    control::Scene,
     math::{Q, V3, Xf, add, cos, cross, norm, qmul, scale, sin, sub},
     muscles::SHAPES,
+    prop,
 };
-
-/// Neck and head angles in radians: neck twist, lean, bend, then head twist, lean, bend.
-pub type Pose = [f32; 6];
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Geometry {
@@ -60,11 +62,29 @@ pub fn vertex_normals(positions: &[V3], faces: &[[u32; 3]], out: &mut Vec<V3>) {
 }
 
 impl Head {
+    /// The person a scene asks for, with what they hold.
+    pub fn cast(mut asset: Asset, scene: &Scene) -> Result<Head, Error> {
+        scene.suits(&asset)?;
+        if !scene.build.is_empty() {
+            asset.grow(&scene.build)?;
+        }
+        let mut head = Head::new(Arc::new(asset), &scene.identity);
+        for (hand, thing) in &scene.holds {
+            head = Head::new(Arc::new(prop::hold(head, hand, thing)?), &scene.identity);
+        }
+        Ok(head)
+    }
+
     /// `identity` may be shorter than MHR's 45 weights; missing ones are zero.
     pub fn new(asset: Arc<Asset>, identity: &[f32]) -> Head {
         let mut neutral = asset.base.clone();
         for (i, w) in identity.iter().take(asset.identity_count).enumerate() {
             asset.shapes.add(i, *w, &mut neutral);
+        }
+        // Clothes hang on the person who wears them.
+        let fitted = (!asset.worn.is_empty() && neutral != asset.base).then(|| cloth::worn(&asset, &neutral));
+        for (p, off) in neutral.iter_mut().zip(fitted.as_ref().unwrap_or(&asset.worn)) {
+            *p = add(*p, *off);
         }
         let mut neutral_normals = vec![];
         vertex_normals(&neutral, &asset.faces, &mut neutral_normals);
@@ -80,18 +100,44 @@ impl Head {
         Head { asset, neutral, neutral_normals, eye_centers }
     }
 
+    /// Translation, rotation and scale of every joint in its parent.
+    pub(crate) fn params(&self, pose: &Pose) -> Vec<[f32; 7]> {
+        let mut params = self.asset.rest.clone();
+        for l in &self.asset.links {
+            params[l.joint][l.channel] += l.value * pose.angles[l.angle];
+        }
+        params
+    }
+
+    /// How each joint carries what is fixed to it from the bind pose.
+    pub(crate) fn carry(&self, params: &[[f32; 7]], pose: &Pose) -> Vec<Xf> {
+        let a = &*self.asset;
+        let mut world: Vec<Xf> = Vec::with_capacity(a.joints.len());
+        for (j, p) in a.joints.iter().zip(params) {
+            let local = Xf {
+                t: add(j.offset, [p[0], p[1], p[2]]),
+                q: qmul(j.prerotation, euler_xyz([p[3], p[4], p[5]])),
+                s: libm::exp2f(p[6]),
+            };
+            world.push(match j.parent {
+                Some(i) => world[i].then(local),
+                None => pose.place.map_or(local, |p| p.then(local)),
+            });
+        }
+        world.iter().zip(a.inverse_bind.as_chunks::<8>().0).map(|(w, b)| w.then(Xf::from_slice(b))).collect()
+    }
+
     pub fn evaluate(&self, expression: &[f32; SHAPES], pose: &Pose, out: &mut Geometry) {
         let a = &*self.asset;
-        let mut params = vec![[0.0f32; 7]; a.joints.len()];
-        for l in &a.links {
-            params[l.joint][l.channel] += l.value * pose[l.angle];
-        }
-
+        let params = self.params(pose);
         let mut rest = self.neutral.clone();
         for (i, w) in expression.iter().enumerate() {
             a.shapes.add(a.identity_count + i, *w, &mut rest);
         }
-        if pose.iter().any(|p| *p != 0.0) {
+        if let Some(body) = &a.body {
+            body.breath.add(0, pose.breath, &mut rest);
+        }
+        if pose.angles.iter().any(|p| *p != 0.0) {
             let f: Vec<[f32; 6]> = params[2..].iter().map(|p| features([p[3], p[4], p[5]])).collect();
             let mut hidden = vec![0.0f32; a.correctives.len()];
             for (row, input, w) in &a.corrective_net {
@@ -102,24 +148,7 @@ impl Head {
             }
         }
 
-        let mut world: Vec<Xf> = Vec::with_capacity(a.joints.len());
-        for (j, p) in a.joints.iter().zip(&params) {
-            let local = Xf {
-                t: add(j.offset, [p[0], p[1], p[2]]),
-                q: qmul(j.prerotation, euler_xyz([p[3], p[4], p[5]])),
-                s: libm::exp2f(p[6]),
-            };
-            world.push(match j.parent {
-                Some(i) => world[i].then(local),
-                None => local,
-            });
-        }
-        let skin: Vec<Xf> = world
-            .iter()
-            .zip(a.inverse_bind.as_chunks::<8>().0)
-            .map(|(w, b)| w.then(Xf::from_slice(b)))
-            .collect();
-
+        let skin = self.carry(&params, pose);
         out.positions.clear();
         out.positions.extend(rest.iter().zip(&a.skin_indices).zip(&a.skin_weights).map(|((p, idx), wts)| {
             let mut v = [0.0; 3];

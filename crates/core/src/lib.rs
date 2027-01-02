@@ -4,12 +4,16 @@
 #![forbid(unsafe_code)]
 
 pub mod asset;
+pub mod body;
+pub mod build;
+mod cloth;
 pub mod control;
 pub mod hair;
 pub mod head;
 pub mod live;
 pub mod math;
 pub mod muscles;
+pub mod prop;
 pub mod sim;
 
 /// Everything that can go wrong while loading an asset, scene or control message.

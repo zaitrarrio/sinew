@@ -3,7 +3,14 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::{Error, err};
+use crate::{
+    Error,
+    body::Rig,
+    build::{Build, Growth},
+    err,
+    math::{V3, Xf, add},
+    prop::Holds,
+};
 
 #[derive(Deserialize)]
 struct ArrayInfo {
@@ -42,13 +49,15 @@ impl Bundle {
             serde_json::from_slice(head).map_err(|e| Error(format!("bad .sinew header: {e}")))?;
         let mut out = Bundle { meta: header.meta, floats: BTreeMap::new(), ints: BTreeMap::new() };
         for (name, a) in header.arrays {
-            let size = a.shape.iter().try_fold(4usize, |n, d| n.checked_mul(*d));
+            let width = if a.kind.ends_with("16") { 2usize } else { 4 };
+            let size = a.shape.iter().try_fold(width, |n, d| n.checked_mul(*d));
             let Some(raw) =
                 size.and_then(|s| a.offset.checked_add(s)).and_then(|end| blob.get(a.offset..end))
             else {
                 return err(format!("array {name} runs past the end of the file"));
             };
             let words = raw.as_chunks::<4>().0.iter().copied();
+            let halves = raw.as_chunks::<2>().0.iter().copied();
             match a.kind.as_str() {
                 "f32" => {
                     let v: Vec<f32> = words.map(f32::from_le_bytes).collect();
@@ -59,6 +68,12 @@ impl Bundle {
                 }
                 "u32" => {
                     out.ints.insert(name, words.map(u32::from_le_bytes).collect());
+                }
+                "i16" => {
+                    out.floats.insert(name, halves.map(|h| f32::from(i16::from_le_bytes(h))).collect());
+                }
+                "u16" => {
+                    out.ints.insert(name, halves.map(|h| u32::from(u16::from_le_bytes(h))).collect());
                 }
                 other => return err(format!("array {name} has unknown type {other}")),
             }
@@ -85,10 +100,15 @@ pub struct SparseShapes {
 }
 impl SparseShapes {
     fn read(b: &Bundle, prefix: &str, vertices: usize) -> Result<Self, Error> {
-        let s = SparseShapes {
+        let mut s = SparseShapes {
             offsets: b.u32(&format!("{prefix}_offsets"))?.to_vec(),
             indices: b.u32(&format!("{prefix}_indices"))?.to_vec(),
             values: b.vec3(&format!("{prefix}_values"))?,
+        };
+        let units = match b.floats.get(&format!("{prefix}_unit")) {
+            Some(u) if u.len() + 1 == s.offsets.len() => u.as_slice(),
+            Some(_) => return err(format!("{prefix} shapes need one unit each")),
+            None => &[],
         };
         let ordered = s.offsets.windows(2).all(|w| w[0] <= w[1]);
         let ends = s.offsets.last().is_some_and(|e| *e as usize == s.indices.len());
@@ -98,6 +118,12 @@ impl SparseShapes {
             || s.indices.iter().any(|i| *i as usize >= vertices)
         {
             return err(format!("{prefix} shapes are inconsistent"));
+        }
+        // Offsets kept as 16-bit integers count in their own shape's unit.
+        for (range, unit) in s.offsets.windows(2).zip(units) {
+            for v in &mut s.values[range[0] as usize..range[1] as usize] {
+                *v = v.map(|x| x * unit);
+            }
         }
         Ok(s)
     }
@@ -129,11 +155,17 @@ impl SparseShapes {
     }
 }
 
-/// Surface kinds, matching `tools/convert.py`.
+/// Surface kinds, matching `tools/convert.py` and `tools/dress.py`.
 pub mod region {
     pub const SKIN: u32 = 0;
     pub const EYE_L: u32 = 1;
     pub const EYE_R: u32 = 2;
+    pub const SWEATER: u32 = 7;
+    pub const TROUSERS: u32 = 8;
+    pub const SHOE: u32 = 9;
+    pub const SOLE: u32 = 10;
+    /// Not in any file: `prop` adds it when a hand holds something.
+    pub const METAL: u32 = 11;
 }
 
 pub struct Joint {
@@ -153,13 +185,13 @@ pub struct ParamLink {
 pub struct Asset {
     pub expressions: Vec<String>,
     pub identity_count: usize,
-    /// Vertices before this index are MHR's own; the rest are eyes, teeth and mouth.
+    /// Vertices before this index are MHR's own skin; the rest are cloth, shoes, eyes, teeth and mouth.
     pub mhr_vertices: usize,
     pub head_joint: usize,
     pub base: Vec<[f32; 3]>,
     pub faces: Vec<[u32; 3]>,
     pub region: Vec<u32>,
-    /// Lip mask and ambient occlusion.
+    /// Lip mask (on cloth, distance from its edge in cm) and ambient occlusion.
     pub paint: Vec<[f32; 2]>,
     pub skin_indices: Vec<[u32; 8]>,
     pub skin_weights: Vec<[f32; 8]>,
@@ -172,6 +204,31 @@ pub struct Asset {
     pub links: Vec<ParamLink>,
     pub eye_centers: [[f32; 3]; 2],
     pub lid_rims: [Vec<u32>; 2],
+    /// Names of the angles that `links` refer to.
+    pub pose_names: Vec<String>,
+    /// How far each vertex of cloth stands off the skin it follows. Empty for the head.
+    pub worn: Vec<V3>,
+    pub body: Option<Figure>,
+    /// What `prop` put in the hands.
+    pub holds: Holds,
+    /// How this person's bones differ from the average person's.
+    pub build: Build,
+    /// What that adds to each joint's parameters: translation in cm, rotation, and scale as a power of two.
+    pub(crate) rest: Vec<[f32; 7]>,
+}
+
+/// What the whole-body asset has and the head does not.
+pub struct Figure {
+    pub rig: Rig,
+    /// Height of the floor: the underside of the shoes in the bind pose.
+    pub floor: f32,
+    /// One shape: a full breath.
+    pub breath: SparseShapes,
+    /// One shape: the part of `worn` that is the cloth's own weight.
+    pub(crate) hung: SparseShapes,
+    growth: Growth,
+    /// MHR's names for the joints that matter here.
+    pub joints: BTreeMap<String, usize>,
 }
 
 impl Asset {
@@ -217,7 +274,14 @@ impl Asset {
             .zip(b.f32("corr_weights")?)
             .map(|((r, i), w)| (*r, *i, *w))
             .collect();
-        let a = Asset {
+        let mut a = Asset {
+            pose_names: serde_json::from_value(b.meta["pose"].clone())
+                .map_err(|e| Error(format!("bad pose names: {e}")))?,
+            worn: if b.floats.contains_key("worn") { b.vec3("worn")? } else { vec![] },
+            body: None,
+            holds: Holds::new(),
+            build: Build::new(),
+            rest: vec![[0.0; 7]; j],
             identity_count: number("identity_count")?,
             mhr_vertices: number("mhr_vertices")?,
             head_joint: number("head_joint")?,
@@ -249,11 +313,68 @@ impl Asset {
             && a.faces.iter().flatten().chain(a.lid_rims.iter().flatten()).all(|i| (*i as usize) < n)
             && a.skin_indices.iter().flatten().all(|i| (*i as usize) < j)
             && a.joints.iter().enumerate().all(|(i, x)| x.parent.is_none_or(|p| p < i))
-            && a.links.iter().all(|l| l.joint < j && l.angle < 6)
+            && a.links.iter().all(|l| l.joint < j && l.angle < a.pose_names.len())
+            && a.pose_names.len() >= 6
+            && (a.worn.is_empty() || a.worn.len() == n)
             && a.corrective_net
                 .iter()
                 .all(|c| (c.0 as usize) < a.correctives.len() && (c.1 as usize) < (j - 2) * 6);
-        if ok { Ok(a) } else { err("head asset is inconsistent; rebuild it with `task asset`") }
+        if !ok {
+            return err("asset is inconsistent; rebuild it with `task asset`");
+        }
+        if let Some(floor) = b.meta["floor"].as_f64() {
+            let joints: BTreeMap<String, usize> = serde_json::from_value(b.meta["joints"].clone())
+                .map_err(|e| Error(format!("bad joint names: {e}")))?;
+            let [breath, hung] = ["breath", "hung"].map(|name| SparseShapes::read(&b, name, n));
+            let (breath, hung) = (breath?, hung?);
+            if breath.len() != 1 || hung.len() != 1 {
+                return err(
+                    "the body asset needs exactly one breath and one way to hang; rebuild it with `task asset`",
+                );
+            }
+            let growth = Growth::read(&b, j)?;
+            a.body = Some(Figure {
+                rig: Rig::new(&a, &joints)?,
+                floor: floor as f32,
+                breath,
+                hung,
+                growth,
+                joints,
+            });
+        }
+        Ok(a)
+    }
+
+    /// Give the person these bones. Everything that is fixed to them follows.
+    pub(crate) fn grow(&mut self, build: &Build) -> Result<(), Error> {
+        let Some(figure) = &self.body else {
+            return err("build needs the whole-body asset");
+        };
+        self.rest = figure.growth.rest(build, self.joints.len());
+        let rig = Rig::new(self, &figure.joints)?;
+        self.build = build.clone();
+        self.body.as_mut().expect("it was there a moment ago").rig = rig;
+        Ok(())
+    }
+
+    /// Joint transforms in the pose that the mesh was made in, which is the average person's.
+    pub(crate) fn bind(&self) -> Vec<Xf> {
+        self.stand(|_| [0.0; 7])
+    }
+
+    /// Joint transforms in the same pose with this person's bones.
+    pub fn built(&self) -> Vec<Xf> {
+        self.stand(|j| self.rest[j])
+    }
+
+    fn stand(&self, rest: impl Fn(usize) -> [f32; 7]) -> Vec<Xf> {
+        let mut world: Vec<Xf> = Vec::with_capacity(self.joints.len());
+        for (i, j) in self.joints.iter().enumerate() {
+            let [x, y, z, .., size] = rest(i);
+            let local = Xf { t: add(j.offset, [x, y, z]), q: j.prerotation, s: libm::exp2f(size) };
+            world.push(j.parent.map_or(local, |p| world[p].then(local)));
+        }
+        world
     }
 
     pub fn expression(&self, name: &str) -> Option<usize> {

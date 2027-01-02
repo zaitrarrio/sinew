@@ -21,7 +21,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build /src/target/release/sinew-stream /usr/local/bin/
 COPY --from=build /src/web/dist web/dist
-COPY assets assets
+COPY assets/head.sinew assets/
 COPY scenes scenes
 USER sinew
 EXPOSE 8080
